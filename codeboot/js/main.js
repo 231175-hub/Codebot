@@ -96,6 +96,7 @@ const App = {
 	},
 
 	applySession(session) {
+		const previousState = this.state;
 		const user = session.authenticated ? session.user : null;
 		const code = user?.codigoUsuario || null;
 		const reconnected = code && !this.session?.dbConnected && session.dbConnected;
@@ -111,6 +112,10 @@ const App = {
 			this.state = Storage.hydrateFromRemote(session.progress, user.nombreCompleto, this.state);
 			this.updateMapStats();
 			this.mapModule.updateState(this.state);
+		}
+		if (this.state !== previousState && !document.getElementById('backup-share').hidden
+			&& document.getElementById('modal-backup').classList.contains('active')) {
+			this.showBackupMode('share');
 		}
 		Social.setSession(session);
 		this.flushProgress();
@@ -559,10 +564,18 @@ const App = {
 			});
 		});
 
+		const backupModes = document.querySelectorAll('input[name="backup-mode"]');
+		const importPanel = document.getElementById('backup-import');
+		const restoreInput = document.getElementById('restore-code-input');
+		const restoreButton = document.getElementById('btn-restore-code');
 		const openBackup = () => {
-			this.updateBackupModal();
+			backupModes.forEach(radio => { radio.checked = false; });
+			restoreInput.value = '';
+			this.showBackupMode();
 			this.openModal('modal-backup');
+			backupModes[0].focus();
 		};
+		backupModes.forEach(radio => radio.addEventListener('change', () => this.showBackupMode(radio.value)));
 		document.getElementById('btn-open-backup').addEventListener('click', openBackup);
 
 		const mapMenu = document.getElementById('map-menu');
@@ -599,25 +612,33 @@ const App = {
 		document.getElementById('student-name-input').addEventListener('input', (e) => {
 			this.state.studentName = e.target.value;
 			Storage.save(this.state);
+			this.refreshBackupCode();
 		});
 
-		document.getElementById('btn-copy-code').addEventListener('click', () => {
+		document.getElementById('btn-copy-code').addEventListener('click', async () => {
 			const input = document.getElementById('backup-code-display');
-			input.select();
-			navigator.clipboard.writeText(input.value).then(() => {
-				const msg = document.getElementById('backup-message');
-				msg.textContent = 'Código copiado al portapapeles';
-				msg.style.color = 'var(--color-primary)';
-				setTimeout(() => { msg.textContent = ''; }, 3000);
-			});
+			const request = this.backupExportRequest;
+			try {
+				await navigator.clipboard.writeText(input.value);
+				if (request === this.backupExportRequest && !document.getElementById('backup-share').hidden) {
+					this.showBackupMessage('Código copiado');
+				}
+			} catch {
+				if (request === this.backupExportRequest && !document.getElementById('backup-share').hidden) {
+					input.select();
+					this.showBackupMessage('El código está seleccionado. Cópialo con el teclado.', true);
+				}
+			}
 		});
 
-		document.getElementById('btn-restore-code').addEventListener('click', () => {
-			const code = document.getElementById('restore-code-input').value;
-			const msg = document.getElementById('backup-message');
+		restoreInput.addEventListener('input', () => this.showBackupMessage());
+		restoreButton.addEventListener('click', async () => {
+			restoreButton.disabled = true;
+			restoreInput.readOnly = true;
+			this.showBackupMessage('Restaurando progreso…');
 			try {
+				const restored = await Storage.importCode(restoreInput.value);
 				const previous = this.state;
-				const restored = Storage.importCode(code);
 				this.state = Storage.activeUserCode
 					? Storage.hydrateFromRemote(previous, previous.studentName, {
 						...restored,
@@ -627,16 +648,16 @@ const App = {
 					})
 					: restored;
 				this.saveProgressForAccount();
-				msg.textContent = 'Progreso restaurado con éxito';
-				msg.style.color = 'var(--color-primary)';
-				setTimeout(() => {
-					this.closeModal('modal-backup');
-					this.loadLevel(Math.min(this.state.unlockedLevel, LEVELS.length - 1));
-					if (this.currentScreen === 'map') this.mapModule.scrollToNode(this.state.unlockedLevel, true);
-				}, 1000);
+				this.loadLevel(Math.min(this.state.unlockedLevel, LEVELS.length - 1));
+				if (this.currentScreen === 'map') this.mapModule.scrollToNode(this.state.unlockedLevel, true);
+				restoreInput.value = '';
+				if (!document.getElementById('backup-share').hidden) this.showBackupMode('share');
+				if (!importPanel.hidden) this.showBackupMessage('Progreso restaurado con éxito');
 			} catch (err) {
-				msg.textContent = err.message;
-				msg.style.color = 'var(--color-danger)';
+				if (!importPanel.hidden) this.showBackupMessage(err.message, true);
+			} finally {
+				restoreButton.disabled = false;
+				restoreInput.readOnly = false;
 			}
 		});
 
@@ -1149,14 +1170,49 @@ const App = {
 		});
 	},
 
-	updateBackupModal() {
-		document.getElementById('student-name-input').value = this.state.studentName || '';
-		document.getElementById('backup-code-display').value = Storage.exportCode(this.state);
-		document.getElementById('restore-code-input').value = '';
-		document.getElementById('backup-message').textContent = '';
+	showBackupMode(mode) {
+		const sharing = mode === 'share';
+		const importing = mode === 'import';
+		document.getElementById('backup-share').hidden = !sharing;
+		document.getElementById('backup-import').hidden = !importing;
+		document.getElementById('btn-restore-code').hidden = !importing;
+		document.getElementById('btn-open-diploma-direct').hidden = !sharing
+			|| !LEVELS.every(level => Number(this.state.stars[level.id]) > 0);
+		this.showBackupMessage();
+		if (sharing) {
+			document.getElementById('student-name-input').value = this.state.studentName || '';
+			this.refreshBackupCode();
+		}
+	},
 
-		const isCompleted = LEVELS.every(level => Number(this.state.stars[level.id]) > 0);
-		document.getElementById('btn-open-diploma-direct').style.display = isCompleted ? 'inline-block' : 'none';
+	async refreshBackupCode() {
+		const input = document.getElementById('backup-code-display');
+		const copyButton = document.getElementById('btn-copy-code');
+		const panel = document.getElementById('backup-share');
+		const request = this.backupExportRequest = Symbol();
+		input.value = '';
+		input.placeholder = 'Generando código…';
+		copyButton.disabled = true;
+		this.showBackupMessage();
+		try {
+			const code = await Storage.exportCode(this.state);
+			if (!code) throw new Error();
+			if (request !== this.backupExportRequest || panel.hidden) return;
+			input.value = code;
+			copyButton.disabled = false;
+		} catch {
+			if (request === this.backupExportRequest && !panel.hidden) {
+				this.showBackupMessage('No se pudo generar el código. Vuelve a seleccionar Compartir.', true);
+			}
+		} finally {
+			if (request === this.backupExportRequest) input.placeholder = '';
+		}
+	},
+
+	showBackupMessage(text = '', error = false) {
+		const message = document.getElementById('backup-message');
+		message.textContent = text;
+		message.dataset.error = String(error);
 	},
 
 	openCertificateModal() {

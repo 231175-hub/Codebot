@@ -6,6 +6,70 @@ const { runInNewContext } = require('node:vm');
 
 const script = name => readFileSync(join(__dirname, '../js', name), 'utf8');
 
+function setupMotion(reducedMotion = false) {
+	let timer = null;
+	const { AlienPatrols, AlienTurn } = runInNewContext(
+		`${script('alien_patrols.js')}\n({ AlienPatrols, AlienTurn })`,
+		{
+			performance: { now: () => 0 },
+			setTimeout: callback => { timer = callback; },
+			clearTimeout: () => { timer = null; }
+		}
+	);
+	const turn = new AlienTurn({ matches: reducedMotion });
+	return {
+		AlienPatrols, turn,
+		midpoint: AlienTurn.duration / 2,
+		finish: () => timer?.(),
+		pending: () => Boolean(timer)
+	};
+}
+
+test('la patrulla se desliza entre casillas y señala a BIT en un carril despejado', async () => {
+	const { AlienPatrols, turn, midpoint, finish } = setupMotion();
+	const patrols = AlienPatrols.create([{ kind: 'orb', path: [[0, 0], [1, 0]] }]);
+	const [alien] = patrols;
+	const bot = { x: 3, y: 0 };
+	const grid = [[0, 0, 0, 0]];
+	const step = AlienPatrols.advance(patrols, bot, grid, turn);
+	const progress = turn.progress(midpoint);
+	const pose = AlienPatrols.pose(alien, bot, grid, progress);
+
+	assert.equal(pose.x, 0.5);
+	assert.equal(pose.alert, true);
+	assert.equal(pose.lookX, 1);
+	grid[0][2] = 1;
+	assert.equal(AlienPatrols.pose(alien, bot, grid, progress).alert, false);
+	finish();
+	await step;
+	assert.equal(AlienPatrols.pose(alien, bot, grid, turn.progress(midpoint)).x, 1);
+});
+
+test('detener la animación de una intercepción resuelve el turno pendiente', async () => {
+	const { AlienPatrols, turn, midpoint, pending } = setupMotion();
+	const patrols = AlienPatrols.create([{ kind: 'orb', path: [[0, 0], [1, 0]] }]);
+	const bot = { x: 1, y: 0 };
+	const grid = [[0, 0]];
+	const step = AlienPatrols.advance(patrols, bot, grid, turn);
+	assert.ok(pending());
+	const pose = AlienPatrols.pose(patrols[0], bot, grid, turn.progress(midpoint));
+	assert.equal(pose.alert, true);
+	assert.equal(pose.lookX, 1);
+	turn.finish();
+	await step;
+	assert.equal(pending(), false);
+});
+
+test('la reducción de movimiento conserva las colisiones sin interpolar', async () => {
+	const { AlienPatrols, turn, midpoint, pending } = setupMotion(true);
+	const patrols = AlienPatrols.create([{ kind: 'orb', path: [[0, 0], [1, 0]] }]);
+	const bot = { x: 1, y: 0 };
+	await assert.rejects(AlienPatrols.advance(patrols, bot, [[0, 0]], turn), /Un alien interceptó/);
+	assert.equal(pending(), false);
+	assert.equal(turn.progress(midpoint), 1);
+	assert.equal(patrols[0].x, 1);
+});
+
 function setupEngine(engineFile, engineName, path) {
 	const { Engine, AlienPatrols } = runInNewContext(
 		`${script('alien_patrols.js')}\n${script(engineFile)}\n({ Engine: ${engineName}, AlienPatrols })`,

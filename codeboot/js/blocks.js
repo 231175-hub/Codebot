@@ -56,6 +56,29 @@ const BlocksManager = {
 		return label;
 	},
 
+	duplicateBelow(block) {
+		const data = block.toCopyData(false);
+		const workspace = block.workspace;
+		if (!data || !workspace.isCapacityAvailable(data.typeCounts)) return;
+
+		const previousGroup = Blockly.Events.getGroup();
+		if (!previousGroup) Blockly.Events.setGroup(true);
+		try {
+			const copy = Blockly.serialization.blocks.append(data.blockState, workspace, { recordUndo: true });
+			const next = block.nextConnection;
+			const previous = copy.previousConnection;
+			if (next && previous) next.connect(previous);
+			if (!next || !previous || next.targetConnection !== previous) {
+				const { x, y } = copy.getRelativeToSurfaceXY();
+				const originalX = block.getRelativeToSurfaceXY().x;
+				copy.moveBy(originalX - x, block.getBoundingRectangle().bottom + 12 - y);
+			}
+			Blockly.getFocusManager?.().focusNode(copy);
+		} finally {
+			Blockly.Events.setGroup(previousGroup);
+		}
+	},
+
 	init() {
 		if (this.initialized || typeof Blockly === 'undefined') return;
 
@@ -90,7 +113,13 @@ const BlocksManager = {
 				}
 			};
 
-			overrideItem('blockDuplicate', () => 'Duplicar');
+			const duplicateItem = reg.getItem('blockDuplicate');
+			if (duplicateItem) {
+				duplicateItem.displayText = () => 'Duplicar';
+				duplicateItem.callback = ({ block }) => {
+					if (block) this.duplicateBelow(block);
+				};
+			}
 			overrideItem('blockComment', (scope) => {
 				const b = scope.block;
 				return b && b.getCommentIcon && b.getCommentIcon() ? 'Eliminar comentario' : 'Añadir comentario';

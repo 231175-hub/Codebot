@@ -138,38 +138,67 @@ const Storage = {
 		return count;
 	},
 
-	exportCode(state) {
+	encodeBase64(bytes) {
+		let binary = '';
+		const chunkSize = 8192;
+		for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+			binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+		}
+		return btoa(binary);
+	},
+
+	async exportCode(state) {
 		try {
 			const { pendingAttempts, pendingResults, pendingImport, ...backup } = state;
-			const json = JSON.stringify(backup);
-			const encoded = btoa(unescape(encodeURIComponent(json)));
-			return 'CB1-' + encoded;
+			const bytes = new TextEncoder().encode(JSON.stringify(backup));
+			if (typeof CompressionStream === 'function' && typeof DecompressionStream === 'function') {
+				try {
+					const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
+					const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
+					const encoded = this.encodeBase64(compressed).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+					if (encoded.length < 4 * Math.ceil(bytes.length / 3)) return 'CB2-' + encoded;
+				} catch (e) {}
+			}
+			return 'CB1-' + this.encodeBase64(bytes);
 		} catch (e) {
 			return '';
 		}
 	},
 
-	importCode(code) {
+	async importCode(code) {
 		if (!code || typeof code !== 'string') {
 			throw new Error('El código ingresado está vacío o no es válido.');
 		}
-		const trimmed = code.trim();
-		if (!trimmed.startsWith('CB1-')) {
-			throw new Error('El formato del código es inválido. Debe comenzar con "CB1-".');
+		const trimmed = code.replace(/\s/g, '');
+		const compressed = trimmed.startsWith('CB2-');
+		if (!compressed && !trimmed.startsWith('CB1-')) {
+			throw new Error('El código de respaldo debe comenzar con CB1- o CB2-.');
 		}
-		const rawBase64 = trimmed.substring(4);
+		if (compressed && typeof DecompressionStream !== 'function') {
+			throw new Error('Abre CodeBoot en un navegador actualizado para importar este código CB2-.');
+		}
+		const storageKey = this.getStorageKey();
+		let normalized;
 		try {
-			const decoded = decodeURIComponent(escape(atob(rawBase64)));
+			const base64 = trimmed.slice(4).replace(/-/g, '+').replace(/_/g, '/');
+			const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+			const data = compressed
+				? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+				: bytes;
+			const decoded = new TextDecoder('utf-8', { fatal: true }).decode(data);
 			const state = JSON.parse(decoded);
-			if (typeof state.unlockedLevel !== 'number' || typeof state.stars !== 'object') {
+			if (typeof state?.unlockedLevel !== 'number' || !state.stars || typeof state.stars !== 'object' || Array.isArray(state.stars)) {
 				throw new Error('Estructura de datos corrupta.');
 			}
-			const normalized = this.normalizeState({ ...state, pendingAttempts: {}, pendingResults: {}, pendingImport: null });
-			this.save(normalized);
-			return normalized;
+			normalized = this.normalizeState({ ...state, pendingAttempts: {}, pendingResults: {}, pendingImport: null });
 		} catch (e) {
 			throw new Error('No se pudo decodificar el código de respaldo.');
 		}
+		if (this.getStorageKey() !== storageKey) {
+			throw new Error('La cuenta cambió durante la importación. Vuelve a importar el progreso.');
+		}
+		this.save(normalized);
+		return normalized;
 	},
 
 	renderCertificate(canvas, studentName, totalStars, maxStars, totalScore, totalLevels) {

@@ -9,7 +9,8 @@ class GameEngine {
 		this.particles = [];
 		this.alienPatrols = [];
 		this.alienStepRevision = 0;
-		this.alienMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+		const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+		this.alienTurn = reducedMotion ? new AlienTurn(reducedMotion) : null;
 		this.bot = {
 			x: 0,
 			y: 0,
@@ -44,6 +45,7 @@ class GameEngine {
 	}
 
 	loadLevel(levelData) {
+		this.alienTurn?.finish();
 		this.level = levelData;
 		this.grid = levelData.grid.map(row => [...row]);
 		this.cores = [];
@@ -114,6 +116,7 @@ class GameEngine {
 
 	cancelAnimation() {
 		this.alienStepRevision++;
+		this.alienTurn?.finish();
 		this.animating = false;
 		this.bot.renderX = this.bot.x;
 		this.bot.renderY = this.bot.y;
@@ -235,7 +238,7 @@ class GameEngine {
 		if (!effect) return;
 		await effect;
 		if (patrols.length && patrols === this.alienPatrols && revision === this.alienStepRevision) {
-			AlienPatrols.advance(patrols, this.bot, this.grid);
+			await AlienPatrols.advance(patrols, this.bot, this.grid, this.alienTurn);
 		}
 	}
 
@@ -765,7 +768,7 @@ class GameEngine {
 		}
 
 		for (const core of this.cores) {
-			this.drawCore(core);
+			if (!core.active) this.drawCore(core);
 		}
 
 		for (const battery of this.batteries) {
@@ -774,9 +777,10 @@ class GameEngine {
 			}
 		}
 
+		const progress = this.alienTurn?.progress(timestamp) ?? 1;
 		for (const [index, alien] of this.alienPatrols.entries()) {
-			const alienTime = this.alienMotion?.matches ? 0 : timestamp + index * 185;
-			if (!alien.defeated) this.drawAlien(alien, alienTime);
+			const alienTime = this.alienTurn?.reducedMotion.matches ? 0 : timestamp + index * 185;
+			if (!alien.defeated) this.drawAlien(alien, alienTime, progress);
 		}
 		this.level.routeMarkers?.forEach(([column, row], index) => {
 			const x = this.offsetX + (column + 0.27) * this.cellSize;
@@ -796,21 +800,36 @@ class GameEngine {
 		}
 	}
 
-	drawAlien(alien, time) {
+	drawAlien(alien, time, progress) {
 		const ctx = this.ctx;
 		const size = this.cellSize;
-		const x = this.offsetX + (alien.x + 0.5) * size;
-		const y = this.offsetY + (alien.y + 0.5) * size;
+		const pose = AlienPatrols.pose(alien, this.bot, this.grid, progress);
+		const x = this.offsetX + (pose.x + 0.5) * size;
+		const y = this.offsetY + (pose.y + 0.5) * size;
 		ctx.save();
 		ctx.beginPath();
 		ctx.arc(x, y, size * 0.43, 0, Math.PI * 2);
-		ctx.fillStyle = '#23182d';
-		ctx.strokeStyle = '#ffd47a';
+		ctx.fillStyle = pose.alert ? '#42223a' : '#23182d';
+		ctx.strokeStyle = pose.alert ? '#ff8775' : '#ffd47a';
 		ctx.lineWidth = Math.max(1, size * 0.037);
 		ctx.fill();
 		ctx.stroke();
+
+		if (pose.lookX || pose.lookY) {
+			ctx.save();
+			ctx.translate(x + pose.lookX * size * 0.43, y + pose.lookY * size * 0.43);
+			ctx.rotate(Math.atan2(pose.lookY, pose.lookX));
+			ctx.beginPath();
+			ctx.moveTo(-size * 0.045, -size * 0.065);
+			ctx.lineTo(size * 0.035, 0);
+			ctx.lineTo(-size * 0.045, size * 0.065);
+			ctx.stroke();
+			ctx.restore();
+		}
+		ctx.translate(x, y - pose.lift * size * 0.085);
+		ctx.rotate(pose.lookX * pose.lean * 0.14);
+		AlienArt.draw(ctx, alien.kind, 0, 0, size * 0.91, time);
 		ctx.restore();
-		AlienArt.draw(ctx, alien.kind, x, y, size * 0.91, time);
 	}
 
 	drawTile(c, r, type) {
@@ -1022,26 +1041,13 @@ class GameEngine {
 		const cy = this.offsetY + (core.y + 0.5) * this.cellSize;
 		const r = this.cellSize * 0.28;
 		this.ctx.save();
-		if (core.active) {
-			this.ctx.shadowColor = '#10b981';
-			this.ctx.shadowBlur = 12;
-			this.ctx.fillStyle = '#10b981';
-			this.ctx.beginPath();
-			this.ctx.arc(cx, cy, r, 0, Math.PI * 2);
-			this.ctx.fill();
-			this.ctx.fillStyle = '#ffffff';
-			this.ctx.beginPath();
-			this.ctx.arc(cx, cy, r * 0.5, 0, Math.PI * 2);
-			this.ctx.fill();
-		} else {
-			this.ctx.strokeStyle = '#d97706';
-			this.ctx.lineWidth = 3;
-			this.ctx.beginPath();
-			this.ctx.arc(cx, cy, r, 0, Math.PI * 2);
-			this.ctx.stroke();
-			this.ctx.fillStyle = 'rgba(217, 119, 6, 0.12)';
-			this.ctx.fill();
-		}
+		this.ctx.strokeStyle = '#d97706';
+		this.ctx.lineWidth = 3;
+		this.ctx.beginPath();
+		this.ctx.arc(cx, cy, r, 0, Math.PI * 2);
+		this.ctx.stroke();
+		this.ctx.fillStyle = 'rgba(217, 119, 6, 0.12)';
+		this.ctx.fill();
 		this.ctx.restore();
 	}
 

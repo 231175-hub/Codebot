@@ -428,35 +428,50 @@
 	</div>
 
 	<div id="modal-backup" class="modal-backdrop">
-		<div class="modal-card">
+		<div class="modal-card modal-card-backup" role="dialog" aria-modal="true" aria-labelledby="backup-title">
 			<div class="modal-header">
-				<h3>Respaldo y Progreso</h3>
-				<button class="modal-close-btn" data-close="modal-backup">
+				<h3 id="backup-title">Respaldo y progreso</h3>
+				<button type="button" class="modal-close-btn" data-close="modal-backup" aria-label="Cerrar respaldo y progreso">
 					<svg class="svg-icon" viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
 				</button>
 			</div>
 			<div class="modal-body">
-				<div class="form-group">
-					<label for="student-name-input">Nombre del estudiante</label>
-					<input type="text" id="student-name-input" placeholder="Ingresa tu nombre completo">
-				</div>
-				<div class="form-group">
-					<label>Código de respaldo para laboratorio</label>
-					<div class="copy-input-row">
-						<input type="text" id="backup-code-display" readonly>
-						<button id="btn-copy-code" class="btn-secondary">Copiar</button>
+				<fieldset class="backup-options">
+					<legend>¿Qué quieres hacer?</legend>
+					<div class="backup-options-row">
+						<label>
+							<input type="radio" name="backup-mode" value="share" aria-controls="backup-share">
+							Compartir
+						</label>
+						<label>
+							<input type="radio" name="backup-mode" value="import" aria-controls="backup-import">
+							Importar progreso
+						</label>
+					</div>
+				</fieldset>
+				<div id="backup-share" hidden>
+					<div class="form-group">
+						<label for="student-name-input">Nombre del estudiante</label>
+						<input type="text" id="student-name-input" placeholder="Ingresa tu nombre completo">
+					</div>
+					<div class="form-group">
+						<label for="backup-code-display">Código de respaldo</label>
+						<div class="copy-input-row">
+							<input type="text" id="backup-code-display" readonly spellcheck="false">
+							<button type="button" id="btn-copy-code" class="btn-secondary" disabled>Copiar</button>
+						</div>
 					</div>
 				</div>
-				<div class="form-group">
-					<label for="restore-code-input">Cargar código de respaldo</label>
-					<textarea id="restore-code-input" rows="3" placeholder="Pega aquí el código que empieza con CB1-..."></textarea>
+				<div id="backup-import" class="form-group" hidden>
+					<label for="restore-code-input">Código de respaldo</label>
+					<textarea id="restore-code-input" rows="3" spellcheck="false" autocapitalize="off" placeholder="Pega aquí tu código"></textarea>
 				</div>
-				<div id="backup-message" style="font-size: 0.85rem; min-height: 20px;"></div>
+				<div id="backup-message" role="status"></div>
 			</div>
 			<div class="modal-footer">
-				<button id="btn-open-diploma-direct" class="btn-secondary" style="margin-right: auto; display: none;">Constancia</button>
-				<button class="btn-secondary" data-close="modal-backup">Cancelar</button>
-				<button id="btn-restore-code" class="btn-primary">Restaurar avance</button>
+				<button type="button" id="btn-open-diploma-direct" class="btn-secondary" hidden>Constancia</button>
+				<button type="button" class="btn-secondary" data-close="modal-backup">Cerrar</button>
+				<button type="button" id="btn-restore-code" class="btn-primary" hidden>Restaurar avance</button>
 			</div>
 		</div>
 	</div>

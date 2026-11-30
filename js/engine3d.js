@@ -9,7 +9,8 @@ class GameEngine3D {
 		this.alienPatrols = [];
 		this.alienModels = [];
 		this.alienStepRevision = 0;
-		this.alienMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+		const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+		this.alienTurn = reducedMotion ? new AlienTurn(reducedMotion) : null;
 		this.tilesGroup = new THREE.Group();
 		this.itemsGroup = new THREE.Group();
 		this.particlesGroup = new THREE.Group();
@@ -177,6 +178,7 @@ class GameEngine3D {
 	}
 
 	loadLevel(levelData) {
+		this.alienTurn?.finish();
 		this.level = levelData;
 		this.grid = levelData.grid.map(row => [...row]);
 		this.alienPatrols = levelData.aliens?.length ? AlienPatrols.create(levelData.aliens) : [];
@@ -425,18 +427,23 @@ class GameEngine3D {
 		marker.rotation.x = -Math.PI / 2;
 		marker.position.y = 0.07;
 
+		const pointer = new THREE.Mesh(new THREE.CircleGeometry(0.10, 3), marker.material.clone());
+		pointer.rotation.x = -Math.PI / 2;
+		pointer.position.y = 0.075;
+		pointer.visible = false;
+
 		const group = new THREE.Group();
-		group.add(marker, sprite);
+		group.add(marker, pointer, sprite);
 		this.positionAlien(alien, group);
 		this.itemsGroup.add(group);
-		return { alien, group, sprite };
+		return { alien, group, sprite, marker, pointer };
 	}
 
-	positionAlien(alien, group) {
+	positionAlien(position, group) {
 		group.position.set(
-			alien.x - (this.grid[0].length - 1) / 2,
+			position.x - (this.grid[0].length - 1) / 2,
 			0,
-			alien.y - (this.grid.length - 1) / 2
+			position.y - (this.grid.length - 1) / 2
 		);
 	}
 
@@ -2401,6 +2408,7 @@ class GameEngine3D {
 
 	cancelAnimation() {
 		this.alienStepRevision = (this.alienStepRevision || 0) + 1;
+		this.alienTurn?.finish();
 		this.animating = false;
 		this.bot.renderX = this.bot.x;
 		this.bot.renderY = this.bot.y;
@@ -2519,13 +2527,8 @@ class GameEngine3D {
 		const actionResult = this.performAction(action, arg);
 		if (!actionResult) return;
 		await actionResult;
-		if (!patrols?.length || patrols !== this.alienPatrols || revision !== this.alienStepRevision) return;
-		try {
-			AlienPatrols.advance(patrols, this.bot, this.grid);
-		} finally {
-			for (const { alien, group } of this.alienModels) {
-				if (!alien.defeated) this.positionAlien(alien, group);
-			}
+		if (patrols?.length && patrols === this.alienPatrols && revision === this.alienStepRevision) {
+			await AlienPatrols.advance(patrols, this.bot, this.grid, this.alienTurn);
 		}
 	}
 
@@ -2742,10 +2745,9 @@ class GameEngine3D {
 			throw new Error("BIT intentó encender un núcleo, pero no está sobre ninguna casilla de energía.");
 		}
 		currentCore.active = true;
+		currentCore.group.visible = false;
+		currentCore.light.intensity = 0;
 		this.bot3D.setMood('happy');
-		currentCore.crystalMesh.material.emissiveIntensity = 1.4;
-		currentCore.crystalMesh.material.color.setHex(0x34d399);
-		currentCore.light.intensity = 1.6;
 
 		this.spawnCoreParticles3D(currentCore.group.position.x, currentCore.group.position.z);
 		if (window.SoundFX) window.SoundFX.playAction();
@@ -2993,15 +2995,33 @@ class GameEngine3D {
 		if (!this.canvas.hidden) {
 			this.update(timestamp);
 			if (this.canvas.clientWidth) {
-				this.alienModels.forEach(({ alien, sprite }, index) => {
-					if (alien.defeated) return;
-					const bob = this.alienMotion?.matches ? 0 : Math.sin(timestamp / 380 + index * 1.45) * 0.065;
-					sprite.position.y = 0.7 + bob;
-				});
+				this.updateAlienModels(timestamp);
 				this.render(timestamp);
 			}
 		}
 		requestAnimationFrame(this.boundLoop);
+	}
+
+	updateAlienModels(timestamp) {
+		const progress = this.alienTurn?.progress(timestamp) ?? 1;
+		const reducedMotion = this.alienTurn?.reducedMotion.matches;
+		for (const [index, { alien, group, sprite, marker, pointer }] of this.alienModels.entries()) {
+			if (alien.defeated) continue;
+			const pose = AlienPatrols.pose(alien, this.bot, this.grid, progress);
+			this.positionAlien(pose, group);
+
+			const color = pose.alert ? 0xff8775 : 0xffbd78;
+			marker.material.color.setHex(color);
+			pointer.material.color.setHex(color);
+			pointer.visible = Boolean(pose.lookX || pose.lookY);
+			pointer.position.x = pose.lookX * 0.40;
+			pointer.position.z = pose.lookY * 0.40;
+			pointer.rotation.z = Math.atan2(-pose.lookY, pose.lookX);
+
+			const bob = reducedMotion ? 0 : Math.sin(timestamp / 380 + index * 1.45) * 0.065;
+			sprite.position.y = 0.7 + bob + pose.lift * 0.10;
+			sprite.material.rotation = (pose.lookY - pose.lookX) * pose.lean * 0.16;
+		}
 	}
 
 	update(timestamp) {
@@ -3065,6 +3085,7 @@ class GameEngine3D {
 		}
 
 		for (const c of this.cores) {
+			if (c.active) continue;
 			c.crystalMesh.rotation.y += 0.025;
 			c.crystalMesh.position.y = Math.sin(timestamp / 300) * 0.06;
 		}
