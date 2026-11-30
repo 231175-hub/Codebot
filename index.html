@@ -221,7 +221,9 @@
 						<p id="mission-instruction" class="mission-instruction">Recoge los infotrones y enciende el núcleo de salida.</p>
 						<div id="mission-circuit-status" class="mission-circuit-status" hidden>
 							<span id="mission-infotron-count" class="mission-infotron-count" role="status"></span>
-							<span id="mission-alien-rule" hidden>Las patrullas avanzan con cada orden de BIT.</span>
+							<span id="mission-alien-count" class="mission-alien-count" role="status" hidden></span>
+							<span id="mission-route-guide" class="mission-route-guide" hidden>Rutas <span>A</span><span>B</span></span>
+							<span id="mission-alien-rule" hidden>Usa «Neutralizar alien» cuando esté justo delante de BIT.</span>
 						</div>
 					</div>
 					<button id="btn-hint" class="hint-trigger-btn" aria-label="Pista" title="Pista">
@@ -527,6 +529,7 @@
 	<script src="js/bit3d.js"></script>
 	<script src="js/aliens.js"></script>
 	<script src="js/alien_patrols.js"></script>
+	<script src="js/route_markers.js"></script>
 	<script src="js/engine.js"></script>
 	<script src="js/engine3d.js"></script>
 	<script src="js/map.js"></script>

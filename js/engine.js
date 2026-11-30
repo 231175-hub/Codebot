@@ -257,6 +257,8 @@ class GameEngine {
 				return this.performAddMemory(arg || 1);
 			case 'esperar':
 				return this.performWait();
+			case 'neutralizar_alien':
+				return this.performNeutralizeAlien();
 			case 'despejar':
 				return this.performClear();
 			case 'empujar':
@@ -441,6 +443,21 @@ class GameEngine {
 		this.spawnCoreParticles(this.bot.x, this.bot.y);
 		if (window.SoundFX) window.SoundFX.playAction();
 		return new Promise(resolve => setTimeout(resolve, 200));
+	}
+
+	performNeutralizeAlien() {
+		const { x, y } = this.getAheadCoordinates();
+		AlienPatrols.neutralize(this.alienPatrols, x, y);
+		window.SoundFX?.playAction?.();
+		return this.startAnimation({
+			fromX: this.bot.x,
+			fromY: this.bot.y,
+			toX: this.bot.x,
+			toY: this.bot.y,
+			fromAngle: this.bot.renderAngle,
+			toAngle: this.bot.renderAngle,
+			jump: false
+		});
 	}
 
 	performCollect() {
@@ -757,10 +774,15 @@ class GameEngine {
 			}
 		}
 
-		const alienTime = this.alienMotion?.matches ? 0 : timestamp;
-		for (const alien of this.alienPatrols) {
-			this.drawAlien(alien, alienTime);
+		for (const [index, alien] of this.alienPatrols.entries()) {
+			const alienTime = this.alienMotion?.matches ? 0 : timestamp + index * 185;
+			if (!alien.defeated) this.drawAlien(alien, alienTime);
 		}
+		this.level.routeMarkers?.forEach(([column, row], index) => {
+			const x = this.offsetX + (column + 0.27) * this.cellSize;
+			const y = this.offsetY + (row + 0.27) * this.cellSize;
+			RouteMarkers.draw(this.ctx, x, y, this.cellSize * 0.54, index);
+		});
 		this.drawBot();
 
 		for (const p of this.particles) {

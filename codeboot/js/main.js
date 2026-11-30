@@ -720,6 +720,7 @@ const App = {
 		document.getElementById('mission-module-badge').textContent = level.module;
 		document.getElementById('mission-title').textContent = level.title;
 		document.getElementById('mission-instruction').textContent = level.instruction;
+		document.getElementById('mission-route-guide').hidden = !level.routeMarkers;
 
 		document.getElementById('counter-optimal').textContent = level.maxBlocksFor3Stars;
 
@@ -764,10 +765,19 @@ const App = {
 		const level = LEVELS[this.currentLevelIndex];
 		const status = document.getElementById('mission-circuit-status');
 		const count = document.getElementById('mission-infotron-count');
+		const enemyCount = document.getElementById('mission-alien-count');
 		const rule = document.getElementById('mission-alien-rule');
-		status.hidden = !level.infotronsRequired && !level.aliens?.length;
+		const enemies = level.aliens?.length || 0;
+		status.hidden = !level.infotronsRequired && !enemies;
 		if (status.hidden) return;
-		rule.hidden = !level.aliens?.length;
+		rule.hidden = !enemies;
+		enemyCount.hidden = !enemies;
+		if (enemies) {
+			const defeated = this.engine.alienPatrols.filter(alien => alien.defeated).length;
+			const text = `Aliens neutralizados ${defeated} / ${enemies}`;
+			if (enemyCount.textContent !== text) enemyCount.textContent = text;
+			enemyCount.classList.toggle('is-ready', defeated === enemies);
+		}
 		count.hidden = !level.infotronsRequired;
 		if (count.hidden) return;
 		const { infotronsCollected, exitUnlocked } = this.engine;
@@ -943,7 +953,10 @@ const App = {
 			this.showVictoryModal(starsWon, blocks, level.maxBlocksFor3Stars);
 		} else if (matrix) {
 			SoundFX.playError();
-			this.showToast('La matriz de trabajo aún tiene celdas distintas del objetivo.', 'info');
+			const message = matrix.enemyActive
+				? 'Neutraliza a los aliens en las celdas que bloquean.'
+				: 'La matriz de trabajo aún tiene celdas distintas del objetivo.';
+			this.showToast(message, 'info');
 		} else if (level.infotronsRequired && !allCoresActive) {
 			this.engine.bot3D?.setMood('error');
 			SoundFX.playError();
@@ -1168,6 +1181,7 @@ const App = {
 				{ pill: "Avanzar 1 paso", color: "blue", desc: "Desplaza a BIT una baldosa al frente en la dirección que esté mirando." },
 				{ pill: "Girar a la derecha / izquierda", color: "blue", desc: "Rota la orientación de BIT 90 grados en el mismo sitio sin avanzar." },
 				{ pill: "Esperar 1 turno", color: "blue", desc: "Mantiene a BIT en su casilla durante un turno." },
+				{ pill: "Neutralizar alien", color: "pink", desc: "Desactiva al enemigo de la casilla que tiene justo delante. El pulso consume un turno." },
 				{ pill: "Encender núcleo", color: "green", desc: "Activa el núcleo cuando BIT esté sobre su casilla." }
 			],
 			proTip: "Usa Paso a paso para observar a los aliens y los componentes que caen. Elige un desvío o busca un atajo que te permita ganar tres estrellas con menos bloques."
@@ -1225,6 +1239,7 @@ const App = {
 			badgeColor: "#fb7185",
 			desc: "Una matriz organiza valores en filas y columnas. La fila se indica primero. Los bloques cuentan desde 1 y el código JavaScript desde 0.",
 			blocks: [
+				{ pill: "Neutralizar en celda", color: "pink", desc: "Indica la fila y la columna del alien para liberar la celda de trabajo." },
 				{ pill: "Escribir celda", color: "pink", desc: "Cambia el valor en la fila y columna elegidas de la matriz de trabajo." },
 				{ pill: "Copiar celda", color: "pink", desc: "Lee un valor de la matriz fuente y escríbelo en la celda de destino." },
 				{ pill: "Llenar fila o columna", color: "pink", desc: "Asigna un mismo valor a todas las celdas de una fila horizontal o una columna vertical." }

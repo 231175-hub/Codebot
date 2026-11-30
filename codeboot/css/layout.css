@@ -516,7 +516,8 @@ input:focus, textarea:focus {
 	line-height: 1.35;
 }
 
-.mission-infotron-count {
+.mission-infotron-count,
+.mission-alien-count {
 	padding: 2px 7px;
 	border-radius: var(--radius-sm);
 	background: #372c2b;
@@ -525,7 +526,36 @@ input:focus, textarea:focus {
 	font-variant-numeric: tabular-nums;
 }
 
-.mission-infotron-count.is-ready {
+.mission-alien-count {
+	background: #3c2337;
+	color: #ffd2e5;
+}
+
+.mission-route-guide:not([hidden]) {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-weight: 700;
+}
+
+.mission-route-guide span {
+	display: grid;
+	place-items: center;
+	min-width: 16px;
+	min-height: 16px;
+	border: 1px solid currentColor;
+	border-radius: 50%;
+	background: #14213a;
+	color: #60ead0;
+	font-size: 0.65rem;
+}
+
+.mission-route-guide span:last-child {
+	color: #c7aeff;
+}
+
+.mission-infotron-count.is-ready,
+.mission-alien-count.is-ready {
 	background: #153b35;
 	color: #a3f0ce;
 }

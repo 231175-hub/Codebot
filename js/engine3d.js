@@ -9,6 +9,7 @@ class GameEngine3D {
 		this.alienPatrols = [];
 		this.alienModels = [];
 		this.alienStepRevision = 0;
+		this.alienMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
 		this.tilesGroup = new THREE.Group();
 		this.itemsGroup = new THREE.Group();
 		this.particlesGroup = new THREE.Group();
@@ -361,6 +362,9 @@ class GameEngine3D {
 			}
 		}
 
+		levelData.routeMarkers?.forEach(([column, row], index) => {
+			this.spawnRouteMarker(originX + column, originZ + row, index);
+		});
 		this.spawnBiomeAmbient(cols, rows, biomeType);
 
 		this.bot.x = levelData.start.x;
@@ -382,6 +386,19 @@ class GameEngine3D {
 		this.laserState = true;
 		this.laserTimer = 0;
 		this.computeLayout();
+	}
+
+	spawnRouteMarker(x, z, index) {
+		const canvas = document.createElement('canvas');
+		canvas.width = canvas.height = 96;
+		RouteMarkers.draw(canvas.getContext('2d'), 48, 48, 96, index);
+		const map = this.makeCanvasTexture(canvas);
+		map.userData.disposable = true;
+		const material = new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false, toneMapped: false });
+		const marker = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.56), material);
+		marker.rotation.x = -Math.PI / 2;
+		marker.position.set(x - 0.22, 0.06, z - 0.22);
+		this.tilesGroup.add(marker);
 	}
 
 	spawnAlien(alien) {
@@ -412,7 +429,7 @@ class GameEngine3D {
 		group.add(marker, sprite);
 		this.positionAlien(alien, group);
 		this.itemsGroup.add(group);
-		return { alien, group };
+		return { alien, group, sprite };
 	}
 
 	positionAlien(alien, group) {
@@ -2506,7 +2523,9 @@ class GameEngine3D {
 		try {
 			AlienPatrols.advance(patrols, this.bot, this.grid);
 		} finally {
-			for (const { alien, group } of this.alienModels) this.positionAlien(alien, group);
+			for (const { alien, group } of this.alienModels) {
+				if (!alien.defeated) this.positionAlien(alien, group);
+			}
 		}
 	}
 
@@ -2528,6 +2547,8 @@ class GameEngine3D {
 				return this.performAddMemory(arg || 1);
 			case 'esperar':
 				return this.performWait();
+			case 'neutralizar_alien':
+				return this.performNeutralizeAlien();
 			case 'despejar':
 				return this.performClear();
 			case 'empujar':
@@ -2729,6 +2750,23 @@ class GameEngine3D {
 		this.spawnCoreParticles3D(currentCore.group.position.x, currentCore.group.position.z);
 		if (window.SoundFX) window.SoundFX.playAction();
 		return new Promise(r => setTimeout(r, 240));
+	}
+
+	performNeutralizeAlien() {
+		const { x, y } = this.getAheadCoordinates();
+		const alien = AlienPatrols.neutralize(this.alienPatrols, x, y);
+		const model = alien && this.alienModels.find(model => model.alien === alien);
+		if (model) model.group.visible = false;
+		window.SoundFX?.playAction?.();
+		return this.startAnimation({
+			fromX: this.bot.x,
+			fromY: this.bot.y,
+			toX: this.bot.x,
+			toY: this.bot.y,
+			fromAngle: this.bot.renderAngle,
+			toAngle: this.bot.renderAngle,
+			jump: false
+		});
 	}
 
 	performCollect() {
@@ -2954,7 +2992,14 @@ class GameEngine3D {
 	loop(timestamp) {
 		if (!this.canvas.hidden) {
 			this.update(timestamp);
-			if (this.canvas.clientWidth) this.render(timestamp);
+			if (this.canvas.clientWidth) {
+				this.alienModels.forEach(({ alien, sprite }, index) => {
+					if (alien.defeated) return;
+					const bob = this.alienMotion?.matches ? 0 : Math.sin(timestamp / 380 + index * 1.45) * 0.065;
+					sprite.position.y = 0.7 + bob;
+				});
+				this.render(timestamp);
+			}
 		}
 		requestAnimationFrame(this.boundLoop);
 	}

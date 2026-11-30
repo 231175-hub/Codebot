@@ -4,14 +4,25 @@ class MatrixMission {
 		this.panel = panel;
 		this.values = definition.initial.map(row => row.slice());
 		this.totalCells = this.values.reduce((total, row) => total + row.length, 0);
+		const aliens = definition.aliens ?? (definition.alien ? [definition.alien] : []);
+		this.enemies = new Map(aliens.map(alien => {
+			const [row, column] = this.coordinates(this.values, alien.row, alien.column, 'la matriz de trabajo');
+			return [`${row},${column}`, { kind: alien.kind }];
+		}));
+		this.activeEnemies = new Map(this.enemies);
 		this.finishStep = null;
 		if (panel) this.buildPanel();
+	}
+
+	get enemyActive() {
+		return this.activeEnemies.size > 0;
 	}
 
 	reset() {
 		this.cancelAnimation();
 		this.values = this.definition.initial.map(row => row.slice());
-		if (this.panel) this.updatePanel([], null);
+		this.activeEnemies = new Map(this.enemies);
+		if (this.panel) this.updatePanel([], []);
 	}
 
 	index(value, length, axis, board) {
@@ -27,12 +38,26 @@ class MatrixMission {
 		return [rowIndex, columnIndex];
 	}
 
+	enemyAt(row, column) {
+		return this.activeEnemies.get(`${row},${column}`);
+	}
+
 	async step(action, [first, second, third, fourth] = []) {
 		const { source } = this.definition;
 		const work = 'la matriz de trabajo';
+		if (action === 'matriz_neutralizar') {
+			const cell = this.coordinates(this.values, first, second, work);
+			if (!this.activeEnemies.delete(cell.join(','))) {
+				throw new Error(`No hay un alien activo en la fila ${first}, columna ${second}.`);
+			}
+			await this.showStep([cell], []);
+			return;
+		}
+
 		let cells;
-		let selectedSource = null;
+		let selectedSources = [];
 		let value;
+		let rowValues;
 
 		switch (action) {
 			case 'matriz_escribir':
@@ -41,10 +66,22 @@ class MatrixMission {
 				break;
 			case 'matriz_copiar': {
 				if (!source) throw new Error('Este nivel no tiene una matriz fuente.');
-				selectedSource = this.coordinates(source, first, second, 'la matriz fuente');
+				const [sourceRow, sourceColumn] = this.coordinates(source, first, second, 'la matriz fuente');
+				selectedSources = [[sourceRow, sourceColumn]];
 				cells = [this.coordinates(this.values, third, fourth, work)];
-				const [sourceRow, sourceColumn] = selectedSource;
 				value = source[sourceRow][sourceColumn];
+				break;
+			}
+			case 'matriz_copiar_fila_columna': {
+				if (!source) throw new Error('Este nivel no tiene una matriz fuente.');
+				const sourceRow = this.index(first, source.length, 'fila', 'la matriz fuente');
+				const targetColumn = this.index(second, this.values[0].length, 'columna', work);
+				rowValues = source[sourceRow];
+				if (rowValues.length !== this.values.length) {
+					throw new Error('La fila de origen y la columna de destino deben tener la misma longitud.');
+				}
+				cells = this.values.map((_, row) => [row, targetColumn]);
+				selectedSources = rowValues.map((_, column) => [sourceRow, column]);
 				break;
 			}
 			case 'matriz_llenar_fila': {
@@ -63,12 +100,21 @@ class MatrixMission {
 				throw new Error('Esta instrucción no modifica una matriz.');
 		}
 
-		if (!Number.isInteger(value)) throw new Error('La celda necesita un número entero.');
-		for (const [row, column] of cells) this.values[row][column] = value;
-		if (!this.panel) return;
+		const values = rowValues ?? cells.map(() => value);
+		if (values.some(entry => !Number.isInteger(entry))) throw new Error('La celda necesita un número entero.');
+		const blockedCell = cells.find(([row, column]) => this.enemyAt(row, column));
+		if (blockedCell) {
+			const [row, column] = blockedCell;
+			throw new Error(`Un alien bloquea la fila ${row + 1}, columna ${column + 1}. Usa «Neutralizar en celda» antes de modificarla.`);
+		}
+		for (const [index, [row, column]] of cells.entries()) this.values[row][column] = values[index];
+		await this.showStep(cells, selectedSources);
+	}
 
+	async showStep(cells, selectedSources) {
+		if (!this.panel) return;
 		this.cancelAnimation();
-		this.updatePanel(cells, selectedSource);
+		this.updatePanel(cells, selectedSources);
 		await new Promise(resolve => {
 			const timer = setTimeout(() => this.cancelAnimation(), 260);
 			this.finishStep = () => {
@@ -90,7 +136,7 @@ class MatrixMission {
 	}
 
 	isSolved() {
-		return this.matchingCells() === this.totalCells;
+		return !this.enemyActive && this.matchingCells() === this.totalCells;
 	}
 
 	buildPanel() {
@@ -102,11 +148,36 @@ class MatrixMission {
 		}
 		this.workCells = this.addBoard(boards, this.values, 'Matriz de trabajo', 'work');
 		this.addBoard(boards, this.definition.target, 'Matriz objetivo', 'target');
+		for (const enemy of this.enemies.values()) {
+			const icon = document.createElement('canvas');
+			icon.className = 'matrix-enemy-icon';
+			icon.width = 64;
+			icon.height = 64;
+			icon.setAttribute('aria-hidden', 'true');
+			const ctx = icon.getContext('2d');
+			if (ctx) AlienArt.draw(ctx, enemy.kind, 32, 32, 60);
+			enemy.icon = icon;
+			enemy.valueLabel = document.createElement('span');
+			enemy.valueLabel.className = 'matrix-enemy-value';
+		}
 		this.progress = document.createElement('p');
 		this.progress.className = 'matrix-progress';
 		this.progress.setAttribute('role', 'status');
 		this.panel.replaceChildren(boards, this.progress);
-		this.updatePanel([], null);
+		if (this.definition.strategies?.length) {
+			const strategies = document.createElement('ul');
+			strategies.className = 'matrix-strategies';
+			strategies.setAttribute('aria-label', 'Estrategias de solución');
+			for (const [index, description] of this.definition.strategies.entries()) {
+				const option = document.createElement('li');
+				const badge = document.createElement('strong');
+				badge.textContent = index === 0 ? 'Opción A' : 'Opción B';
+				option.append(badge, ' ', description);
+				strategies.append(option);
+			}
+			this.panel.prepend(strategies);
+		}
+		this.updatePanel([], []);
 	}
 
 	addBoard(boards, values, label, role) {
@@ -158,20 +229,31 @@ class MatrixMission {
 		return cells;
 	}
 
-	updatePanel(changes, selectedSource) {
+	updatePanel(changes, selectedSources) {
 		for (let row = 0; row < this.values.length; row++) {
 			for (let column = 0; column < this.values[row].length; column++) {
 				const cell = this.workCells[row][column];
-				cell.textContent = this.values[row][column];
+				const value = this.values[row][column];
+				const enemy = this.enemyAt(row, column);
+				cell.classList.toggle('is-guarded', Boolean(enemy));
+				if (enemy) {
+					enemy.valueLabel.textContent = value;
+					if (enemy.icon.parentNode !== cell) cell.replaceChildren(enemy.icon, enemy.valueLabel);
+					cell.setAttribute('aria-label', `Valor ${value}. Alien en la fila ${row + 1}, columna ${column + 1}.`);
+				} else {
+					cell.textContent = value;
+					cell.removeAttribute('aria-label');
+				}
 				cell.classList.toggle('is-changed', changes.some(([r, c]) => row === r && column === c));
 			}
 		}
-		this.lastSourceCell?.classList.remove('is-changed');
-		this.lastSourceCell = selectedSource ? this.sourceCells[selectedSource[0]][selectedSource[1]] : null;
-		this.lastSourceCell?.classList.add('is-changed');
+		for (const cell of this.lastSourceCells || []) cell.classList.remove('is-changed');
+		this.lastSourceCells = selectedSources.map(([row, column]) => this.sourceCells[row][column]);
+		for (const cell of this.lastSourceCells) cell.classList.add('is-changed');
 		const matches = this.matchingCells();
-		this.progress.textContent = `${matches} de ${this.totalCells} celdas coinciden con el objetivo`;
-		this.progress.classList.toggle('is-solved', matches === this.totalCells);
+		const status = this.enemies.size ? ` · Aliens activos ${this.activeEnemies.size} / ${this.enemies.size}` : '';
+		this.progress.textContent = `${matches} de ${this.totalCells} celdas coinciden con el objetivo${status}`;
+		this.progress.classList.toggle('is-solved', !this.enemyActive && matches === this.totalCells);
 	}
 }
 

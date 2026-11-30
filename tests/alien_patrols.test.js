@@ -25,6 +25,29 @@ function setupEngine(engineFile, engineName, path) {
 }
 
 for (const [engineFile, engineName] of [['engine.js', 'GameEngine'], ['engine3d.js', 'GameEngine3D']]) {
+	test(`${engineName} neutraliza al alien frontal y deja libre la casilla`, async () => {
+		const engine = setupEngine(engineFile, engineName, [[2, 1], [2, 2]]);
+		const [alien] = engine.alienPatrols;
+		const group = { visible: true };
+		engine.alienModels.push({ alien, group });
+
+		await engine.step('neutralizar_alien');
+		assert.equal(engine.bot.x, 1);
+		assert.equal(alien.defeated, true);
+		assert.equal(engine.checkAheadType('enemigo'), false);
+		if (engineName === 'GameEngine3D') assert.equal(group.visible, false);
+		await engine.step('avanzar');
+		assert.equal(engine.bot.x, 2);
+		assert.equal(alien.index, 0);
+	});
+
+	test(`${engineName} deja avanzar a la patrulla si el pulso no alcanza al alien`, async () => {
+		const engine = setupEngine(engineFile, engineName, [[3, 1], [2, 1]]);
+		await engine.step('neutralizar_alien');
+		assert.equal(engine.alienPatrols[0].defeated, false);
+		assert.equal(engine.checkAheadType('enemigo'), true);
+	});
+
 	test(`${engineName} detecta al alien y bloquea cruzar su casilla`, async () => {
 		const engine = setupEngine(engineFile, engineName, [[2, 1], [2, 2]]);
 		assert.equal(engine.checkAheadType('enemigo'), true);

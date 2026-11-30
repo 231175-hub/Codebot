@@ -1,6 +1,12 @@
 const BlocksManager = {
 	initialized: false,
 	matrixCommands: {
+		matriz_neutralizar: {
+			label: 'Neutralizar en celda',
+			tooltip: 'Desactiva al alien que protege la fila y la columna indicadas.',
+			rows: [[['Fila', 'ROW'], ['Columna', 'COLUMN']]],
+			preview: ([row, column]) => `neutralizarEnCelda(${row - 1}, ${column - 1});`
+		},
 		matriz_escribir: {
 			label: 'Escribir celda',
 			tooltip: 'Cambia el valor de una celda de la matriz de trabajo.',
@@ -16,6 +22,12 @@ const BlocksManager = {
 			],
 			preview: ([sourceRow, sourceColumn, targetRow, targetColumn]) =>
 				`matriz[${targetRow - 1}][${targetColumn - 1}] = fuente[${sourceRow - 1}][${sourceColumn - 1}];`
+		},
+		matriz_copiar_fila_columna: {
+			label: 'Pasar fila a columna',
+			tooltip: 'Copia una fila completa de la matriz fuente a una columna de la matriz de trabajo.',
+			rows: [[['Fila de origen', 'SOURCE_ROW']], [['Columna de destino', 'TARGET_COLUMN']]],
+			preview: ([sourceRow, targetColumn], indent) => `for (const [fila, valor] of fuente[${sourceRow - 1}].entries()) {\n${indent}\tmatriz[fila][${targetColumn - 1}] = valor;\n${indent}}`
 		},
 		matriz_llenar_fila: {
 			label: 'Llenar fila',
@@ -169,6 +181,16 @@ const BlocksManager = {
 				this.setNextStatement(true, null);
 				this.setColour('#7c3aed');
 				this.setTooltip("Pausa a BIT durante un ciclo.");
+			}
+		};
+
+		Blockly.Blocks['neutralizar_alien'] = {
+			init: function() {
+				this.appendDummyInput().appendField(BlocksManager.createUniformLabel("Neutralizar alien"));
+				this.setPreviousStatement(true, null);
+				this.setNextStatement(true, null);
+				this.setColour('#be306e');
+				this.setTooltip("Desactiva al alien en la casilla de enfrente. El pulso consume un turno.");
 			}
 		};
 
@@ -410,6 +432,9 @@ const BlocksManager = {
 			case 'esperar':
 				code = `if (shouldAbort()) return;\nawait engine.step('esperar', '${id}');\n`;
 				break;
+			case 'neutralizar_alien':
+				code = `if (shouldAbort()) return;\nawait engine.step('neutralizar_alien', ${JSON.stringify(id)});\n`;
+				break;
 			case 'despejar_frente':
 				code = `if (shouldAbort()) return;\nawait engine.step('despejar', '${id}');\n`;
 				break;
@@ -525,6 +550,9 @@ const BlocksManager = {
 				break;
 			case 'esperar':
 				line = `${indent}esperar();`;
+				break;
+			case 'neutralizar_alien':
+				line = `${indent}neutralizarAlien();`;
 				break;
 			case 'despejar_frente':
 				line = `${indent}despejarFrente();`;
