@@ -195,6 +195,8 @@ const App = {
 	updateSoundButton(enabled) {
 		const button = document.getElementById('btn-sound-toggle');
 		const icon = document.getElementById('icon-sound');
+		const mapButton = document.getElementById('btn-map-sound');
+		if (mapButton) mapButton.textContent = enabled ? 'Silenciar música y efectos' : 'Activar música y efectos';
 		if (!button || !icon) return;
 		if (enabled) {
 			icon.innerHTML = '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>';
@@ -285,7 +287,7 @@ const App = {
 	initProgressMap() {
 		this.mapModule.init('map-canvas', 'map-scroll-container', 'map-node-tooltip', (levelIndex) => {
 			this.selectLevelFromMap(levelIndex);
-		});
+		}, (levelIndex) => this.isLevelAvailable(levelIndex));
 		this.mapModule.updateState(this.state);
 
 		document.getElementById('btn-map-play-current').addEventListener('click', () => {
@@ -299,32 +301,23 @@ const App = {
 		this.currentScreen = screen;
 		Social.setVisible(screen === 'map');
 		const mapPanel = document.getElementById('progress-map-panel');
+		const header = document.getElementById('main-header');
 		const workspacePanel = document.getElementById('main-workspace');
-		const toggleBtn = document.getElementById('btn-toggle-map');
-		const toggleText = document.getElementById('btn-toggle-map-text');
-		const counterBadge = document.getElementById('block-counter');
-		const responsiveToggle = document.getElementById('responsive-view-toggle');
 
+		header.hidden = screen === 'map';
 		if (screen === 'map') {
 			if (this.isRunning) this.stop();
 			mapPanel.classList.add('active-screen');
 			workspacePanel.style.display = 'none';
-			toggleBtn.classList.add('active');
-			toggleText.textContent = 'Jugar';
-			counterBadge.style.display = 'none';
-			responsiveToggle.style.display = 'none';
 			this.updateMapStats();
 			this.mapModule.updateState(this.state);
-			setTimeout(() => {
-				this.mapModule.computeLayout();
-				this.mapModule.scrollToNode(this.state.unlockedLevel);
-			}, 50);
+			this.mapModule.computeLayout();
+			this.mapModule.scrollToNode(this.state.unlockedLevel, true);
 		} else {
+			document.getElementById('map-menu').open = false;
+			this.mapModule.hideTooltip();
 			mapPanel.classList.remove('active-screen');
 			workspacePanel.style.display = 'flex';
-			toggleBtn.classList.remove('active');
-			toggleText.textContent = 'Mapa';
-			counterBadge.style.display = 'flex';
 			this.updateResponsiveView();
 			setTimeout(() => {
 				if (this.workspace) Blockly.svgResize(this.workspace);
@@ -340,6 +333,7 @@ const App = {
 		if (!this.isLevelAvailable(levelIndex)) return;
 		this.loadLevel(levelIndex);
 		this.showScreen('workspace');
+		document.getElementById('btn-toggle-map').focus({ preventScroll: true });
 	},
 
 	isLevelAvailable(index) {
@@ -350,16 +344,13 @@ const App = {
 	},
 
 	updateMapStats() {
-		let totalStars = 0;
-		for (const key in this.state.stars) {
-			totalStars += this.state.stars[key];
-		}
+		const totalStars = Storage.getTotalStars(this.state);
 		const el = document.getElementById('map-total-stars');
 		if (el) el.textContent = `${totalStars} / ${LEVELS.length * 3}`;
 		const playBtnText = document.getElementById('map-play-btn-text');
 		if (playBtnText) {
 			const currentLevel = LEVELS[Math.min(this.state.unlockedLevel, LEVELS.length - 1)];
-			playBtnText.textContent = `Continuar Nivel ${currentLevel.id}`;
+			playBtnText.textContent = `Continuar ${currentLevel.id}`;
 		}
 	},
 
@@ -483,6 +474,7 @@ const App = {
 			this.stop();
 			const simulator = this.matrixMission || this.engine;
 			simulator.reset();
+			this.updateCircuitStatus();
 			this.hideToast();
 			if (this.workspace) {
 				this.workspace.highlightBlock(null);
@@ -505,17 +497,15 @@ const App = {
 			document.getElementById('code-drawer').classList.remove('open');
 		});
 
-		document.getElementById('btn-sound-toggle').addEventListener('click', () => {
+		const toggleSound = () => {
 			const enabled = SoundFX.toggle();
 			this.updateSoundButton(enabled);
-		});
+		};
+		document.getElementById('btn-sound-toggle').addEventListener('click', toggleSound);
 
 		document.getElementById('btn-toggle-map').addEventListener('click', () => {
-			if (this.currentScreen === 'map') {
-				this.showScreen('workspace');
-			} else {
-				this.showScreen('map');
-			}
+			this.showScreen('map');
+			document.getElementById('btn-map-play-current').focus({ preventScroll: true });
 		});
 
 		document.getElementById('btn-open-tutorial').addEventListener('click', () => {
@@ -553,10 +543,11 @@ const App = {
 			});
 		}
 
-		document.getElementById('btn-open-levels').addEventListener('click', () => {
+		const openLevels = () => {
 			this.renderLevelsGrid();
 			this.openModal('modal-levels');
-		});
+		};
+		document.getElementById('btn-open-levels').addEventListener('click', openLevels);
 
 		const levelTabs = document.querySelectorAll('#modal-levels-tabs .tab-btn');
 		levelTabs.forEach(tab => {
@@ -568,9 +559,41 @@ const App = {
 			});
 		});
 
-		document.getElementById('btn-open-backup').addEventListener('click', () => {
+		const openBackup = () => {
 			this.updateBackupModal();
 			this.openModal('modal-backup');
+		};
+		document.getElementById('btn-open-backup').addEventListener('click', openBackup);
+
+		const mapMenu = document.getElementById('map-menu');
+		const mapMenuButton = document.getElementById('btn-map-menu');
+		const closeMapMenu = () => {
+			mapMenu.open = false;
+			mapMenuButton.focus({ preventScroll: true });
+		};
+		const mapMenuActions = {
+			'btn-map-levels': openLevels,
+			'btn-map-backup': openBackup,
+			'btn-map-sound': toggleSound,
+			'btn-map-workspace': () => {
+				this.showScreen('workspace');
+				document.getElementById('btn-toggle-map').focus({ preventScroll: true });
+			}
+		};
+		for (const [id, action] of Object.entries(mapMenuActions)) {
+			document.getElementById(id).addEventListener('click', () => {
+				closeMapMenu();
+				action();
+			});
+		}
+		mapMenu.addEventListener('keydown', (event) => {
+			if (event.key === 'Escape' && mapMenu.open) {
+				event.preventDefault();
+				closeMapMenu();
+			}
+		});
+		document.addEventListener('pointerdown', (event) => {
+			if (mapMenu.open && !mapMenu.contains(event.target)) mapMenu.open = false;
 		});
 
 		document.getElementById('student-name-input').addEventListener('input', (e) => {
@@ -609,6 +632,7 @@ const App = {
 				setTimeout(() => {
 					this.closeModal('modal-backup');
 					this.loadLevel(Math.min(this.state.unlockedLevel, LEVELS.length - 1));
+					if (this.currentScreen === 'map') this.mapModule.scrollToNode(this.state.unlockedLevel, true);
 				}, 1000);
 			} catch (err) {
 				msg.textContent = err.message;
@@ -688,7 +712,8 @@ const App = {
 		this.levelStartedAt = this.currentScreen === 'workspace' ? performance.now() : null;
 		const level = LEVELS[index];
 
-		document.getElementById('header-level-title').textContent = `Módulo ${level.id.split('.')[0]} • Nivel ${level.id}`;
+		document.getElementById('header-level-module').textContent = `Módulo ${level.id.split('.')[0]} •`;
+		document.getElementById('header-level-title').textContent = `Nivel ${level.id}`;
 		const starsCount = this.state.stars[level.id] || 0;
 		this.renderStars(document.getElementById('header-stars'), starsCount, 3, false);
 
@@ -715,7 +740,7 @@ const App = {
 		const isMatrix = Boolean(level.matrix);
 		matrixPanel.hidden = !isMatrix;
 		document.getElementById('game-canvas').hidden = isMatrix;
-		document.querySelector('.sim-camera-toolbar').hidden = isMatrix;
+		document.querySelector('.sim-camera-toolbar').hidden = isMatrix || typeof this.engine.zoomIn !== 'function';
 		document.getElementById('simulator-panel').classList.toggle('matrix-mission-active', isMatrix);
 		if (isMatrix) {
 			this.matrixMission = new MatrixMission(level.matrix, matrixPanel);
@@ -724,6 +749,7 @@ const App = {
 			this.matrixMission = null;
 			this.engine.loadLevel(level);
 		}
+		this.updateCircuitStatus();
 		this.hideToast();
 		const btnFocusBot = document.getElementById('btn-cam-focus-bot');
 		if (btnFocusBot) btnFocusBot.classList.remove('active');
@@ -732,6 +758,24 @@ const App = {
 		this.updateMapStats();
 		this.mapModule.updateState(this.state);
 		Blockly.svgResize(this.workspace);
+	},
+
+	updateCircuitStatus() {
+		const level = LEVELS[this.currentLevelIndex];
+		const status = document.getElementById('mission-circuit-status');
+		const count = document.getElementById('mission-infotron-count');
+		const rule = document.getElementById('mission-alien-rule');
+		status.hidden = !level.infotronsRequired && !level.aliens?.length;
+		if (status.hidden) return;
+		rule.hidden = !level.aliens?.length;
+		count.hidden = !level.infotronsRequired;
+		if (count.hidden) return;
+		const { infotronsCollected, exitUnlocked } = this.engine;
+		const ready = exitUnlocked && this.engine.areAllCoresActive();
+		const nextAction = ready ? ' · Salida abierta' : exitUnlocked ? ' · Enciende el núcleo' : '';
+		const text = `Infotrones ${infotronsCollected} / ${level.infotronsRequired}${nextAction}`;
+		if (text !== count.textContent) count.textContent = text;
+		count.classList.toggle('is-ready', ready);
 	},
 
 	updateBlockStats() {
@@ -788,6 +832,7 @@ const App = {
 		const matrix = this.matrixMission;
 		const simulator = matrix || this.engine;
 		simulator.reset();
+		this.updateCircuitStatus();
 		this.hideToast();
 
 		const code = BlocksManager.generateExecutableCode(this.workspace);
@@ -813,6 +858,7 @@ const App = {
 				await matrix.step(action, arg);
 			} else {
 				await this.engine.step(action, blockId, arg);
+				if (!shouldAbort()) this.updateCircuitStatus();
 			}
 			if (shouldAbort()) {
 				throw new Error('ABORTED');
@@ -847,7 +893,10 @@ const App = {
 				this.showToast(err.message, 'error');
 			}
 		} finally {
-			if (!shouldAbort()) this.stop();
+			if (!shouldAbort()) {
+				this.updateCircuitStatus();
+				this.stop();
+			}
 		}
 	},
 
@@ -895,6 +944,13 @@ const App = {
 		} else if (matrix) {
 			SoundFX.playError();
 			this.showToast('La matriz de trabajo aún tiene celdas distintas del objetivo.', 'info');
+		} else if (level.infotronsRequired && !allCoresActive) {
+			this.engine.bot3D?.setMood('error');
+			SoundFX.playError();
+			const message = this.engine.exitUnlocked
+				? 'Acerca a BIT al núcleo de salida y enciéndelo.'
+				: 'Recoge los infotrones que faltan para abrir la salida.';
+			this.showToast(message, 'info');
 		} else if (atGoal && !allCoresActive) {
 			if (this.engine && this.engine.bot3D) this.engine.bot3D.setMood('error');
 			SoundFX.playError();
@@ -1107,14 +1163,14 @@ const App = {
 			module: "Módulo 1",
 			title: "Secuencias y Movimiento",
 			badgeColor: "#2563eb",
-			desc: "Aprende los fundamentos del control espacial de BIT. Las instrucciones se ejecutan estrictamente en orden descendente, una tras otra.",
+			desc: "En Pasarela Estelar, recoge infotrones al pasar sobre ellos y enciende el núcleo de salida. Los bloques se ejecutan de arriba abajo. Las patrullas avanzan con cada orden.",
 			blocks: [
 				{ pill: "Avanzar 1 paso", color: "blue", desc: "Desplaza a BIT una baldosa al frente en la dirección que esté mirando." },
 				{ pill: "Girar a la derecha / izquierda", color: "blue", desc: "Rota la orientación de BIT 90 grados en el mismo sitio sin avanzar." },
-				{ pill: "Saltar 2 pasos", color: "blue", desc: "Propulsa a BIT sobre huecos del circuito espacial para aterrizar en suelo firme." },
-				{ pill: "Encender núcleo", color: "green", desc: "Activa el reactor de energía en la baldosa meta para completar la misión." }
+				{ pill: "Esperar 1 turno", color: "blue", desc: "Mantiene a BIT en su casilla durante un turno." },
+				{ pill: "Encender núcleo", color: "green", desc: "Activa el núcleo cuando BIT esté sobre su casilla." }
 			],
-			proTip: "Para obtener 3 estrellas, minimiza la cantidad total de bloques usados. Observa la meta óptima en la barra superior antes de ejecutar."
+			proTip: "Usa Paso a paso para observar a los aliens y los componentes que caen. Elige un desvío o busca un atajo que te permita ganar tres estrellas con menos bloques."
 		},
 		{
 			module: "Módulo 2",

@@ -6,6 +6,9 @@ class GameEngine3D {
 		this.cores = [];
 		this.batteries = [];
 		this.particles = [];
+		this.alienPatrols = [];
+		this.alienModels = [];
+		this.alienStepRevision = 0;
 		this.tilesGroup = new THREE.Group();
 		this.itemsGroup = new THREE.Group();
 		this.particlesGroup = new THREE.Group();
@@ -175,6 +178,7 @@ class GameEngine3D {
 	loadLevel(levelData) {
 		this.level = levelData;
 		this.grid = levelData.grid.map(row => [...row]);
+		this.alienPatrols = levelData.aliens?.length ? AlienPatrols.create(levelData.aliens) : [];
 		this.cores = [];
 		this.batteries = [];
 		this.laserMeshes = [];
@@ -206,6 +210,7 @@ class GameEngine3D {
 
 		this.disposeChildren(this.tilesGroup);
 		this.disposeChildren(this.itemsGroup);
+		this.alienModels = this.alienPatrols.map(alien => this.spawnAlien(alien));
 
 		const rows = this.grid.length;
 		const cols = this.grid[0].length;
@@ -377,6 +382,45 @@ class GameEngine3D {
 		this.laserState = true;
 		this.laserTimer = 0;
 		this.computeLayout();
+	}
+
+	spawnAlien(alien) {
+		const canvas = document.createElement('canvas');
+		canvas.width = canvas.height = 128;
+		AlienArt.draw(canvas.getContext('2d'), alien.kind, 64, 64, 116);
+		const texture = this.makeCanvasTexture(canvas);
+		texture.userData.disposable = true;
+
+		const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+			map: texture,
+			toneMapped: false,
+			alphaTest: 0.04,
+			depthWrite: false
+		}));
+		sprite.geometry = sprite.geometry.clone();
+		sprite.scale.set(1.16, 1.16, 1);
+		sprite.position.y = 0.7;
+
+		const marker = new THREE.Mesh(
+			new THREE.RingGeometry(0.32, 0.39, 32),
+			new THREE.MeshBasicMaterial({ color: 0xffbd78, transparent: true, opacity: 0.84, depthWrite: false })
+		);
+		marker.rotation.x = -Math.PI / 2;
+		marker.position.y = 0.07;
+
+		const group = new THREE.Group();
+		group.add(marker, sprite);
+		this.positionAlien(alien, group);
+		this.itemsGroup.add(group);
+		return { alien, group };
+	}
+
+	positionAlien(alien, group) {
+		group.position.set(
+			alien.x - (this.grid[0].length - 1) / 2,
+			0,
+			alien.y - (this.grid.length - 1) / 2
+		);
 	}
 
 	spawnCore(wx, wz, c, r) {
@@ -710,6 +754,7 @@ class GameEngine3D {
 	refreshSupaplexMeshes() {
 		if (!this.supaplexMeshes) return;
 		for (const [, mesh] of this.supaplexMeshes.entries()) {
+			this.disposeChildren(mesh);
 			this.itemsGroup.remove(mesh);
 		}
 		this.supaplexMeshes.clear();
@@ -2338,6 +2383,7 @@ class GameEngine3D {
 	}
 
 	cancelAnimation() {
+		this.alienStepRevision = (this.alienStepRevision || 0) + 1;
 		this.animating = false;
 		this.bot.renderX = this.bot.x;
 		this.bot.renderY = this.bot.y;
@@ -2408,6 +2454,9 @@ class GameEngine3D {
 		if (this.isOutOfBounds(ahead.x, ahead.y)) {
 			return expectedType === 'muro';
 		}
+		if (this.alienPatrols?.length && AlienPatrols.at(this.alienPatrols, ahead.x, ahead.y)) {
+			return expectedType === 'enemigo';
+		}
 		const tile = this.grid[ahead.y][ahead.x];
 		const typeNames = {
 			0: 'vacio',
@@ -2425,9 +2474,10 @@ class GameEngine3D {
 	}
 
 	isAtGoal() {
-		if (this.level && this.level.infotronsRequired > 0) {
-			const onExit = this.grid[this.bot.y][this.bot.x] === 10 || (this.level.exit && this.bot.x === this.level.exit.x && this.bot.y === this.level.exit.y);
-			return onExit && (this.infotronsCollected >= this.infotronsRequired);
+		if (this.level?.infotronsRequired > 0) {
+			const exit = this.level.exit;
+			const onExit = this.grid[this.bot.y][this.bot.x] === 10 || (exit?.x === this.bot.x && exit?.y === this.bot.y);
+			return onExit && this.areAllCoresActive();
 		}
 		if (this.grid[this.bot.y][this.bot.x] === 10) {
 			return true;
@@ -2439,10 +2489,7 @@ class GameEngine3D {
 	}
 
 	areAllCoresActive() {
-		if (this.level && this.level.infotronsRequired > 0) {
-			return this.infotronsCollected >= this.infotronsRequired;
-		}
-		if (this.cores.length === 0) return true;
+		if (this.level?.infotronsRequired > 0 && this.infotronsCollected < this.infotronsRequired) return false;
 		return this.cores.every(c => c.active);
 	}
 
@@ -2450,6 +2497,20 @@ class GameEngine3D {
 		if (this.onHighlightBlock && blockId) {
 			this.onHighlightBlock(blockId);
 		}
+		const patrols = this.alienPatrols;
+		const revision = this.alienStepRevision;
+		const actionResult = this.performAction(action, arg);
+		if (!actionResult) return;
+		await actionResult;
+		if (!patrols?.length || patrols !== this.alienPatrols || revision !== this.alienStepRevision) return;
+		try {
+			AlienPatrols.advance(patrols, this.bot, this.grid);
+		} finally {
+			for (const { alien, group } of this.alienModels) this.positionAlien(alien, group);
+		}
+	}
+
+	performAction(action, arg) {
 		switch (action) {
 			case 'avanzar':
 				return this.performMove();
@@ -2471,8 +2532,6 @@ class GameEngine3D {
 				return this.performClear();
 			case 'empujar':
 				return this.performPush();
-			default:
-				return Promise.resolve();
 		}
 	}
 
@@ -2481,6 +2540,7 @@ class GameEngine3D {
 		if (this.isOutOfBounds(ahead.x, ahead.y)) {
 			throw new Error("¡Ouch! BIT intentó salirse del mapa de navegación.");
 		}
+		if (this.alienPatrols?.length) AlienPatrols.assertFree(this.alienPatrols, ahead.x, ahead.y);
 		const tile = this.grid[ahead.y][ahead.x];
 		if (tile === 1) {
 			throw new Error("¡Ouch! BIT intentó avanzar, pero había un muro frente a él.");
@@ -2584,7 +2644,8 @@ class GameEngine3D {
 		const dy = ahead.y - this.bot.y;
 		const behindX = ahead.x + dx;
 		const behindY = ahead.y + dy;
-		if (this.isOutOfBounds(behindX, behindY) || this.grid[behindY][behindX] !== 0) {
+		const hasAlien = this.alienPatrols?.length && AlienPatrols.at(this.alienPatrols, behindX, behindY);
+		if (this.isOutOfBounds(behindX, behindY) || this.grid[behindY][behindX] !== 0 || hasAlien) {
 			throw new Error("¡Espacio bloqueado! No hay espacio libre detrás del objeto para empujarlo.");
 		}
 		this.grid[ahead.y][ahead.x] = 0;
@@ -2606,6 +2667,7 @@ class GameEngine3D {
 		if (this.isOutOfBounds(target.x, target.y)) {
 			throw new Error("¡Ouch! El salto excedió los límites del mapa.");
 		}
+		if (this.alienPatrols?.length) AlienPatrols.assertFree(this.alienPatrols, target.x, target.y);
 		if (this.grid[target.y][target.x] === 1) {
 			throw new Error("¡Impacto! BIT intentó saltar directo contra un muro.");
 		}
@@ -2892,7 +2954,7 @@ class GameEngine3D {
 	loop(timestamp) {
 		if (!this.canvas.hidden) {
 			this.update(timestamp);
-			this.render(timestamp);
+			if (this.canvas.clientWidth) this.render(timestamp);
 		}
 		requestAnimationFrame(this.boundLoop);
 	}

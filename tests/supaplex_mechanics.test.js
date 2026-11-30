@@ -137,6 +137,7 @@ test('el nivel 7.2 se resuelve con exito evitando el aplastamiento con despejar 
 	const BitRenderer = { draw() {} };
 	const engineScript = readGameScript('engine.js');
 	const GameEngineClass = runInNewContext(`
+		${readGameScript('alien_patrols.js')}
 		${engineScript}
 		GameEngine;
 	`, {

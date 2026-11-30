@@ -74,3 +74,18 @@ test('the exposed part of a back moon can be selected', () => {
 	assert.equal(map.hitNode(302, 160), -1);
 	assert.equal(map.hitNode(315, 160), 1);
 });
+
+test('world navigation settles when the scroll container rounds subpixel offsets', () => {
+	const { map } = createMap();
+	let scrollLeft = map.container.scrollLeft;
+	Object.defineProperty(map.container, 'scrollLeft', {
+		get: () => scrollLeft,
+		set: value => { scrollLeft = Math.round(value); }
+	});
+
+	map.setScrollTarget(125.4, 110);
+	for (let frame = 0; frame < 100; frame++) map.updatePan(16);
+
+	assert.equal(scrollLeft, 125);
+	assert.equal(map.panMode, 'idle');
+});

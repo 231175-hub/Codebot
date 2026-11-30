@@ -74,7 +74,6 @@ const ProgressMap3D = {
 	hoveredNodeIndex: -1,
 	bitNodeIndex: 0,
 	bitPos: { x: 0, y: 0 },
-	bitAngle: Math.PI,
 	isMigrating: false,
 	migrationStart: 0,
 	migrationDuration: 1800,
@@ -87,9 +86,14 @@ const ProgressMap3D = {
 	particles: [],
 	virtualWidth: 680,
 	virtualHeight: 1680,
-	nodeRadius: 26,
-	planetRadius: 108,
-	orbitAngles: [],
+	nodeRadius: 36,
+	planetRadius: 151,
+	worlds: [[0], [1], [2], [3], [4], [5, 6]],
+	activeBiomeIndex: 0,
+	lastSectorIndex: 5,
+	worldControls: null,
+	levelControls: null,
+	levelButtons: [],
 	lastTimestamp: 0,
 	viewScale: 1,
 	panPointerId: null,
@@ -135,16 +139,19 @@ const ProgressMap3D = {
 		return `rgb(${Math.round(c[0] + (t - c[0]) * a)},${Math.round(c[1] + (t - c[1]) * a)},${Math.round(c[2] + (t - c[2]) * a)})`;
 	},
 
-	init(canvasId, containerId, tooltipId, onSelectLevel) {
+	init(canvasId, containerId, tooltipId, onSelectLevel, isLevelAllowed) {
 		this.canvas = document.getElementById(canvasId);
 		this.ctx = this.canvas.getContext('2d');
 		this.container = document.getElementById(containerId);
 		this.tooltip = document.getElementById(tooltipId);
 		this.onSelectLevel = onSelectLevel;
+		this.isLevelAllowed = isLevelAllowed;
 
 		this.computeLayout();
+		this.bindWorldControls();
 		this.bindEvents();
-		requestAnimationFrame(this.renderLoop.bind(this));
+		this.renderFrame = this.renderLoop.bind(this);
+		requestAnimationFrame(this.renderFrame);
 	},
 
 	updateState(state) {
@@ -153,36 +160,37 @@ const ProgressMap3D = {
 		if (!this.isMigrating && this.nodes[this.bitNodeIndex]) {
 			this.bitPos.x = this.nodes[this.bitNodeIndex].x;
 			this.bitPos.y = this.nodes[this.bitNodeIndex].y;
-			this.bitAngle = Math.PI / 2;
 		}
+		this.updateWorldControls();
 	},
 
-	computeLayout() {
-		const availableHeight = (this.container?.clientHeight || 580) - 32;
-		this.virtualHeight = Math.max(availableHeight, 560);
+	computeLayout(recenter = true) {
+		const height = this.container.clientHeight;
+		const width = this.container.clientWidth;
+		if (!width || !height || (width === this.layoutWidth && height === this.layoutHeight && this.layoutDpr === window.devicePixelRatio)) return;
+		const previousStep = this.planets.length > 1 ? (this.planets[1].x - this.planets[0].x) * this.viewScale : 0;
+		const previousScroll = this.container.scrollLeft;
+		this.layoutWidth = width;
+		this.layoutHeight = height;
+		this.layoutDpr = window.devicePixelRatio;
+		const previousWidth = this.virtualWidth;
+		const previousHeight = this.virtualHeight;
+		this.viewScale = Math.min(height / 450, width / 460, 2.4);
+		const viewWidth = width / this.viewScale;
+		const biomeW = Math.max(620, viewWidth * 0.78);
+		this.virtualHeight = height / this.viewScale;
+		this.virtualWidth = viewWidth + (this.biomes.length - 1) * biomeW;
 
-		const biomeW = 820;
-		const totalBiomes = this.biomes.length;
-		this.virtualWidth = totalBiomes * biomeW + 160;
-
-		const previousScale = this.viewScale;
-		this.viewScale = Math.max(0.35, availableHeight / this.virtualHeight);
-		const pixelScale = Math.min(this.viewScale * (window.devicePixelRatio || 1), 2, 8192 / this.virtualWidth);
+		const pixelScale = Math.min(this.viewScale * (this.layoutDpr || 1), 2.4, 8192 / this.virtualWidth);
 		this.canvas.width = Math.round(this.virtualWidth * pixelScale);
 		this.canvas.height = Math.round(this.virtualHeight * pixelScale);
 		this.canvas.style.width = `${this.virtualWidth * this.viewScale}px`;
-		this.canvas.style.height = `${this.virtualHeight * this.viewScale}px`;
+		this.canvas.style.height = `${height}px`;
 		this.ctx.scale(this.canvas.width / this.virtualWidth, this.canvas.height / this.virtualHeight);
 		this.dpr = pixelScale;
-		if (this.container && previousScale !== this.viewScale) {
-			const resizeFactor = this.viewScale / previousScale;
-			this.container.scrollLeft *= resizeFactor;
-			this.panTarget *= resizeFactor;
-		}
 
-		if (!this.stars || this.stars.length === 0) {
-			this.stars = [];
-			for (let s = 0; s < 320; s++) {
+		if (this.stars.length === 0) {
+			for (let s = 0; s < 460; s++) {
 				this.stars.push({
 					x: Math.random() * this.virtualWidth,
 					y: Math.random() * this.virtualHeight,
@@ -193,28 +201,33 @@ const ProgressMap3D = {
 					color: Math.random() > 0.85 ? '#38bdf8' : (Math.random() > 0.85 ? '#fde68a' : '#ffffff')
 				});
 			}
+		} else {
+			for (const star of this.stars) {
+				star.x *= this.virtualWidth / previousWidth;
+				star.y *= this.virtualHeight / previousHeight;
+			}
 		}
 
 		const oldPlanets = this.planets;
 		this.nodes = [];
 		this.planets = [];
 		const cy = this.virtualHeight / 2;
+		const orbitRx = Math.max(155, Math.min(305, viewWidth * 0.24));
 
 		for (let b = 0; b < this.biomes.length; b++) {
 			const biome = this.biomes[b];
-			const biomeStartX = 80 + b * biomeW;
 			const old = oldPlanets[b];
 
 			this.planets.push({
 				biome: biome,
 				index: b,
-				x: biomeStartX + biomeW / 2,
-				y: cy - 35,
+				x: viewWidth / 2 + b * biomeW,
+				y: cy,
 				radius: this.planetRadius,
-				orbitRx: 196,
-				orbitRy: 116,
-				tilt: biome.orbitTilt,
-				angle: this.orbitAngles[b] !== undefined ? this.orbitAngles[b] : b * 0.9,
+				orbitRx,
+				orbitRy: 151,
+				tilt: b === 4 ? 0 : biome.orbitTilt * 0.25,
+				angle: old?.angle ?? 0,
 				rotOffset: b * 1.7,
 				tex: old ? old.tex : null,
 				lastRender: old?.lastRender ?? -Infinity,
@@ -239,24 +252,40 @@ const ProgressMap3D = {
 
 		this.positionNodes();
 
-		if (!this.isMigrating && this.nodes[this.bitNodeIndex]) {
+		if (this.isMigrating) this.migrationPath = this.createMigrationPath(this.migrationFrom, this.migrationTo);
+		else if (this.nodes[this.bitNodeIndex]) {
 			this.bitPos.x = this.nodes[this.bitNodeIndex].x;
 			this.bitPos.y = this.nodes[this.bitNodeIndex].y;
 		}
-		this.clampPanBounds();
+		if (previousStep && (!recenter || this.panMode !== 'idle')) {
+			const ratio = biomeW * this.viewScale / previousStep;
+			this.container.scrollLeft = this.clampPanValue(previousScroll * ratio);
+			this.panTarget = this.clampPanValue(this.panTarget * ratio);
+			this.panVelocity *= ratio;
+			if (this.panPointerId !== null) {
+				this.panStartScrollLeft = this.panTarget;
+				this.panStartClientX = this.panLastClientX;
+			}
+		} else {
+			this.setScrollTarget(this.getBiomeScrollLeft(this.activeBiomeIndex), 110, true);
+		}
+		this.positionLevelControls();
 	},
 
-	/* Coloca cada nivel como una luna sobre la órbita elíptica e inclinada de su planeta */
 	positionNodes() {
+		const fourMoons = [Math.PI, Math.PI / 2, 0, -1];
+		const fiveMoons = [Math.PI, 1.9, 0.64, -0.38, -1.42];
 		for (const n of this.nodes) {
 			const p = this.planets[n.planetIndex];
-			const a = p.angle + n.orbitSlot * (Math.PI / 2) + 0.6;
+			const slots = p.biome.levels.length === fourMoons.length ? fourMoons : fiveMoons;
+			const a = p.angle + slots[n.orbitSlot];
 			const point = MapMotion.orbitPoint(p, a);
 			n.x = point.x;
 			n.y = point.y;
 			n.orbitAngle = a;
 			n.depth = point.depth;
-			n.scale = 1 + 0.2 * n.depth;
+			n.scale = 0.94 + 0.10 * n.depth;
+			n.inFront = true;
 		}
 	},
 
@@ -267,6 +296,14 @@ const ProgressMap3D = {
 			points.push(MapMotion.orbitPoint(planet, angle));
 		}
 		return points;
+	},
+
+	getFlightRoute(fromPlanet, toPlanet) {
+		const route = MapMotion.connectorBetween(fromPlanet, toPlanet);
+		const lift = Math.min(135, (route.p2.x - route.p1.x) * 0.26);
+		route.cp1.y += lift;
+		route.cp2.y -= lift;
+		return route;
 	},
 
 	appendPathPoints(target, points) {
@@ -288,14 +325,14 @@ const ProgressMap3D = {
 		const toPlanetIndex = toNode.planetIndex;
 
 		if (fromPlanetIndex === toPlanetIndex) {
-			let endAngle = toNode.orbitAngle;
-			while (endAngle <= fromNode.orbitAngle) endAngle += Math.PI * 2;
-			this.appendPathPoints(points, this.sampleOrbitPath(this.planets[fromPlanetIndex], fromNode.orbitAngle, endAngle, 36));
+			this.appendPathPoints(points, this.sampleOrbitPath(this.planets[fromPlanetIndex], fromNode.orbitAngle, toNode.orbitAngle, 36));
 		} else {
 			this.appendPathPoints(points, [fromNode]);
 			for (let b = fromPlanetIndex; b < toPlanetIndex; b++) {
-				const connector = MapMotion.connectorBetween(this.planets[b], this.planets[b + 1]);
-				this.appendPathPoints(points, [connector.p1, connector.p2]);
+				const route = this.getFlightRoute(this.planets[b], this.planets[b + 1]);
+				for (let step = 0; step <= 30; step++) {
+					this.appendPathPoints(points, [MapMotion.cubicPoint(route, step / 30)]);
+				}
 			}
 			this.appendPathPoints(points, [toNode]);
 		}
@@ -315,10 +352,7 @@ const ProgressMap3D = {
 	evalMigrationPath(t) {
 		const path = this.migrationPath;
 		if (!path || path.points.length === 0) return null;
-		if (path.points.length === 1 || path.totalLength === 0) {
-			const only = path.points[0];
-			return { x: only.x, y: only.y, angle: this.bitAngle };
-		}
+		if (path.points.length === 1 || path.totalLength === 0) return path.points[0];
 
 		const targetDistance = path.totalLength * Math.max(0, Math.min(1, t));
 		let index = 1;
@@ -331,9 +365,7 @@ const ProgressMap3D = {
 		const local = (targetDistance - previous.distance) / span;
 		const x = previous.x + (next.x - previous.x) * local;
 		const y = previous.y + (next.y - previous.y) * local;
-		const angle = Math.atan2(next.y - previous.y, next.x - previous.x) + Math.PI / 2;
-
-		return { x, y, angle };
+		return { x, y };
 	},
 
 	/* Devuelve el índice de la luna bajo el cursor (las de delante primero; las ocultas tras el planeta no cuentan) */
@@ -344,7 +376,7 @@ const ProgressMap3D = {
 			const n = this.nodes[i];
 			const r = this.nodeRadius * n.scale + 8;
 			if (Math.hypot(n.x - mouseX, n.y - mouseY) > r) continue;
-			if (n.depth < 0) {
+			if (!n.inFront && n.depth < 0) {
 				const p = this.planets[n.planetIndex];
 				if (Math.hypot(mouseX - p.x, mouseY - p.y) < p.radius) continue;
 			}
@@ -357,8 +389,143 @@ const ProgressMap3D = {
 	},
 
 	isLevelAvailable(index) {
+		if (this.state && this.isLevelAllowed) return this.isLevelAllowed(index);
 		const level = this.nodes[index]?.level;
-		return Boolean(level && (index <= (this.state?.unlockedLevel ?? 0) || Number(this.state?.stars?.[level.id]) > 0));
+		return Boolean(level && (level.id === '7.1' || index <= (this.state?.unlockedLevel ?? 0) || Number(this.state?.stars?.[level.id]) > 0));
+	},
+
+	getLockRequirement(index) {
+		return this.isLevelAvailable(index) ? null : this.nodes[index - 1]?.level.id;
+	},
+
+	bindWorldControls() {
+		const panel = document.getElementById('progress-map-panel');
+		const indicators = document.getElementById('map-world-indicators');
+		const prev = document.getElementById('btn-map-prev-world');
+		const next = document.getElementById('btn-map-next-world');
+		const sectors = document.getElementById('map-world-sectors');
+		const sectorButtons = [
+			document.getElementById('btn-map-matrix-world'),
+			document.getElementById('btn-map-processor-world')
+		];
+		const worldButtons = this.worlds.map(([biomeIndex], worldIndex) => {
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.setAttribute('aria-label', `Mundo ${worldIndex + 1} · ${this.biomes[biomeIndex].title}`);
+			button.addEventListener('click', () => this.goToWorld(worldIndex));
+			return button;
+		});
+		indicators.replaceChildren(...worldButtons);
+		this.levelControls = document.getElementById('map-level-controls');
+		this.worldControls = {
+			panel, worldButtons, prev, next, sectors, sectorButtons,
+			moduleTitle: document.getElementById('map-module-title'),
+			worldTitle: document.getElementById('map-world-title'),
+			stars: document.getElementById('map-world-stars')
+		};
+		prev.addEventListener('click', () => this.goToWorld(this.activeWorldIndex - 1));
+		next.addEventListener('click', () => this.goToWorld(this.activeWorldIndex + 1));
+		sectorButtons.forEach((button, index) => {
+			button.addEventListener('click', () => this.navigateToBiome(this.worlds.at(-1)[index]));
+		});
+		this.updateWorldControls();
+	},
+
+	goToWorld(worldIndex) {
+		const world = this.worlds[worldIndex];
+		if (!world) return;
+		const biomeIndex = world.includes(this.lastSectorIndex) ? this.lastSectorIndex : world[0];
+		this.navigateToBiome(biomeIndex);
+	},
+
+	navigateToBiome(biomeIndex) {
+		if (this.isMigrating || this.panPointerId !== null) return;
+		this.hoveredNodeIndex = -1;
+		this.hideTooltip();
+		this.scrollToBiome(biomeIndex);
+	},
+
+	setActiveBiome(biomeIndex) {
+		if (this.activeBiomeIndex === biomeIndex) return;
+		this.activeBiomeIndex = biomeIndex;
+		if (this.worlds.at(-1).includes(biomeIndex)) this.lastSectorIndex = biomeIndex;
+		this.updateWorldControls();
+	},
+
+	updateWorldControls() {
+		if (!this.worldControls) return;
+		const { panel, worldButtons, prev, next, sectors, sectorButtons, moduleTitle, worldTitle, stars } = this.worldControls;
+		const biome = this.biomes[this.activeBiomeIndex];
+		this.activeWorldIndex = this.worlds.findIndex(world => world.includes(this.activeBiomeIndex));
+		const worldStars = biome.levels.reduce((total, index) => total + (Number(this.state?.stars?.[LEVELS[index].id]) || 0), 0);
+		stars.textContent = `${worldStars} / ${biome.levels.length * 3} ${this.activeWorldIndex === this.worlds.length - 1 ? 'en este sector' : 'en este mundo'}`;
+		moduleTitle.textContent = `Módulo ${biome.id} · ${biome.name}`;
+		worldTitle.textContent = biome.title;
+		panel.style.setProperty('--map-accent', biome.color);
+		prev.disabled = this.activeWorldIndex === 0;
+		next.disabled = this.activeWorldIndex === this.worlds.length - 1;
+		worldButtons.forEach((button, index) => {
+			if (index === this.activeWorldIndex) button.setAttribute('aria-current', 'true');
+			else button.removeAttribute('aria-current');
+		});
+		sectors.hidden = this.activeWorldIndex !== this.worlds.length - 1;
+		sectorButtons.forEach((button, index) => {
+			button.setAttribute('aria-pressed', String(this.activeBiomeIndex === this.worlds.at(-1)[index]));
+		});
+		this.updateLevelControls(biome);
+	},
+
+	updateLevelControls(biome) {
+		if (this.renderedBiomeIndex !== this.activeBiomeIndex) {
+			this.renderedBiomeIndex = this.activeBiomeIndex;
+			this.levelButtons = biome.levels.map(index => {
+				const button = document.createElement('button');
+				button.type = 'button';
+				button.className = 'map-level-control';
+				button.addEventListener('focus', () => { this.focusedNodeIndex = index; });
+				button.addEventListener('blur', () => { this.focusedNodeIndex = -1; });
+				button.addEventListener('click', () => {
+					if (!this.isMigrating && this.isLevelAvailable(index)) this.onSelectLevel?.(index);
+				});
+				return button;
+			});
+			this.levelControls.replaceChildren(...this.levelButtons);
+		}
+		this.levelButtons.forEach((button, offset) => {
+			const index = biome.levels[offset];
+			const level = LEVELS[index];
+			const stars = Number(this.state?.stars?.[level.id]) || 0;
+			const requirement = this.getLockRequirement(index);
+			const status = stars > 0
+				? `Completado, ${stars} de 3 estrellas`
+				: requirement ? `Bloqueado, completa ${requirement}` : index === this.bitNodeIndex ? 'Nivel actual' : 'Disponible';
+			button.setAttribute('aria-label', `Nivel ${level.id} · ${level.title} · ${status}`);
+			button.setAttribute('aria-disabled', String(Boolean(requirement)));
+		});
+		this.positionLevelControls();
+	},
+
+	positionLevelControls() {
+		if (!this.levelButtons.length) return;
+		const indices = this.biomes[this.activeBiomeIndex].levels;
+		for (const [offset, button] of this.levelButtons.entries()) {
+			const node = this.nodes[indices[offset]];
+			const radius = Math.max(22, this.nodeRadius * node.scale * this.viewScale);
+			const x = node.x * this.viewScale - this.container.scrollLeft - radius;
+			const y = node.y * this.viewScale - radius;
+			const diameter = `${radius * 2}px`;
+			button.style.width = diameter;
+			button.style.height = diameter;
+			button.style.transform = `translate(${x}px, ${y}px)`;
+			button.style.visibility = x >= 0 && x + radius * 2 <= this.container.clientWidth ? '' : 'hidden';
+		}
+	},
+
+	syncWorldFromPan() {
+		const center = (this.container.scrollLeft + this.container.clientWidth / 2) / this.viewScale;
+		const separation = this.planets[1].x - this.planets[0].x;
+		const nearest = Math.round((center - this.planets[0].x) / separation);
+		this.setActiveBiome(Math.max(0, Math.min(this.planets.length - 1, nearest)));
 	},
 
 	getPanBounds() {
@@ -375,28 +542,12 @@ const ProgressMap3D = {
 		return Math.min(bounds.max, Math.max(bounds.min, safeValue));
 	},
 
-	clampPanBounds() {
-		if (!this.container) return;
-		const current = this.clampPanValue(this.container.scrollLeft);
-		this.container.scrollLeft = current;
-		this.panTarget = this.clampPanValue(this.panTarget);
-		if (this.panMode === 'idle') this.panTarget = current;
-		if ((current <= 0 && this.panVelocity < 0) || (current >= this.getPanBounds().max && this.panVelocity > 0)) {
-			this.panVelocity = 0;
-			if (this.panMode === 'inertia') this.panMode = 'idle';
-		}
-		if (this.panPointerId !== null) {
-			this.panStartScrollLeft = current;
-			this.panStartClientX = this.panLastClientX;
-		}
-	},
-
-	setScrollTarget(left, easeMs = 180) {
+	setScrollTarget(left, easeMs = 110, immediate = false) {
 		if (!this.container) return;
 		this.panTarget = this.clampPanValue(left);
 		this.panVelocity = 0;
 		this.panEaseMs = Math.max(1, easeMs);
-		if (this.reducedMotion) {
+		if (immediate || this.reducedMotion) {
 			this.container.scrollLeft = this.panTarget;
 			this.panMode = 'idle';
 			return;
@@ -423,10 +574,10 @@ const ProgressMap3D = {
 			const current = this.clampPanValue(this.container.scrollLeft);
 			const difference = this.panTarget - current;
 			const factor = 1 - Math.exp(-dt / Math.max(1, this.panEaseMs));
-			let next = this.clampPanValue(current + difference * factor);
-			if (Math.abs(difference) < 0.35) next = this.panTarget;
-			this.container.scrollLeft = next;
-			if (this.panMode !== 'drag' && Math.abs(this.panTarget - next) < 0.35) {
+			const distance = Math.abs(difference);
+			const step = Math.min(distance, Math.max(1, distance * factor));
+			this.container.scrollLeft = this.clampPanValue(current + Math.sign(difference) * step);
+			if (this.panMode !== 'drag' && Math.abs(this.panTarget - this.container.scrollLeft) <= 0.5) {
 				this.panMode = 'idle';
 			}
 			return;
@@ -473,6 +624,7 @@ const ProgressMap3D = {
 		this.panHasMoved = false;
 		this.pressedNodeIndex = -1;
 
+		if (moved && this.reducedMotion && this.worldControls) this.syncWorldFromPan();
 		if (selected !== -1 && !this.isMigrating) {
 			if (this.isLevelAvailable(selected)) {
 				this.hoveredNodeIndex = -1;
@@ -502,6 +654,7 @@ const ProgressMap3D = {
 
 			this.container.addEventListener('pointerdown', (e) => {
 				if (!e.isPrimary || this.panPointerId !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
+				if (this.worldControls) this.computeLayout();
 				this.panPointerId = e.pointerId;
 				this.panStartClientX = e.clientX;
 				this.panStartClientY = e.clientY;
@@ -567,6 +720,7 @@ const ProgressMap3D = {
 					if (this.reducedMotion) {
 						this.container.scrollLeft = this.panTarget;
 						this.panMode = 'idle';
+						if (this.worldControls) this.syncWorldFromPan();
 					} else {
 						this.panMode = 'wheel';
 					}
@@ -602,6 +756,11 @@ const ProgressMap3D = {
 		}
 		window.matchMedia?.('(prefers-reduced-motion: reduce)').addEventListener?.('change', (event) => {
 			this.reducedMotion = event.matches;
+			if (this.reducedMotion) {
+				this.finishMigration(false);
+				this.particles.length = 0;
+				this.scrollToBiome(this.activeBiomeIndex, true);
+			}
 		});
 	},
 
@@ -615,7 +774,9 @@ const ProgressMap3D = {
 		const node = this.nodes[index];
 		const isUnlocked = this.isLevelAvailable(index);
 		const starsCount = Number(this.state?.stars?.[node.level.id]) || 0;
-		const status = starsCount > 0 ? 'Completado · Repetir' : (isUnlocked ? 'Disponible' : 'Bloqueado');
+		const status = starsCount > 0 ? 'Completado · Repetir'
+			: isUnlocked ? (index === this.bitNodeIndex ? 'Nivel actual' : 'Disponible')
+				: `Completa ${this.getLockRequirement(index)}`;
 
 		let starsHtml = '';
 		for (let s = 0; s < 3; s++) {
@@ -644,28 +805,36 @@ const ProgressMap3D = {
 		}
 	},
 
-	scrollToNode(index) {
-		if (this.nodes[index]) this.scrollToBiome(this.nodes[index].planetIndex);
+	scrollToNode(index, immediate = false) {
+		if (this.nodes[index]) this.scrollToBiome(this.nodes[index].planetIndex, immediate);
 	},
 
-	scrollToBiome(biomeIndex) {
+	getBiomeScrollLeft(biomeIndex) {
+		return this.planets[biomeIndex].x * this.viewScale - this.container.clientWidth / 2;
+	},
+
+	scrollToBiome(biomeIndex, immediate = false) {
 		if (!this.container || !this.planets[biomeIndex]) return;
-		const canvasOffset = this.canvas.getBoundingClientRect().left
-			- this.container.getBoundingClientRect().left + this.container.scrollLeft;
-		const targetX = canvasOffset + this.planets[biomeIndex].x * this.viewScale;
-		const containerW = this.container.clientWidth;
-		this.setScrollTarget(targetX - containerW / 2, 180);
+		this.setActiveBiome(biomeIndex);
+		this.computeLayout(false);
+		this.setScrollTarget(this.getBiomeScrollLeft(biomeIndex), 110, immediate);
+		this.positionLevelControls();
 	},
 
 	animateTransition(fromIndex, toIndex) {
-		if (fromIndex >= toIndex || toIndex >= this.nodes.length) {
+		if (fromIndex >= toIndex || !this.nodes[fromIndex] || !this.nodes[toIndex]) {
 			return Promise.resolve();
 		}
 
-		this.scrollToNode(toIndex);
-		if (this.reducedMotion) return Promise.resolve();
 		const fromNode = this.nodes[fromIndex];
 		const toNode = this.nodes[toIndex];
+		this.finishMigration(false);
+		if (this.reducedMotion) {
+			this.scrollToNode(toIndex, true);
+			return Promise.resolve();
+		}
+		if (fromNode.planetIndex !== toNode.planetIndex) this.scrollToNode(fromIndex, true);
+		this.scrollToNode(toIndex);
 		this.migrationFrozenPlanets = [];
 		for (let b = fromNode.planetIndex; b <= toNode.planetIndex; b++) {
 			this.migrationFrozenPlanets.push(b);
@@ -701,26 +870,49 @@ const ProgressMap3D = {
 	},
 
 	renderLoop(timestamp) {
-		this.update(timestamp);
-		this.draw(timestamp);
-		requestAnimationFrame(this.renderLoop.bind(this));
+		if (this.container.clientWidth) {
+			this.update(timestamp);
+			this.draw(timestamp);
+		} else {
+			this.finishMigration(false);
+		}
+		requestAnimationFrame(this.renderFrame);
+	},
+
+	finishMigration(celebrate) {
+		if (!this.isMigrating) return;
+		this.isMigrating = false;
+		const targetNode = this.nodes[this.migrationTo];
+		this.bitPos.x = targetNode.x;
+		this.bitPos.y = targetNode.y;
+		this.migrationPath = null;
+		this.migrationFrozenPlanets = [];
+		if (celebrate) {
+			this.spawnCelebration(targetNode.x, targetNode.y, targetNode.biome.color);
+			if (typeof SoundFX !== 'undefined') SoundFX.playUnlock();
+		}
+		const resolve = this.migrationResolve;
+		this.migrationResolve = null;
+		resolve?.();
 	},
 
 	update(timestamp) {
 		const dt = this.lastTimestamp ? Math.min(timestamp - this.lastTimestamp, 100) : 16;
 		this.lastTimestamp = timestamp;
+		const wasPanning = ['drag', 'inertia', 'wheel'].includes(this.panMode);
 		this.updatePan(dt);
+		if (wasPanning) this.syncWorldFromPan();
 
 		const hoveredPlanet = this.nodes[this.hoveredNodeIndex]?.planetIndex;
 		const pressedPlanet = this.nodes[this.pressedNodeIndex]?.planetIndex;
 		for (let b = 0; b < this.planets.length; b++) {
 			const p = this.planets[b];
-			if (!this.reducedMotion && b !== hoveredPlanet && b !== pressedPlanet && !this.migrationFrozenPlanets.includes(b)) {
-				p.angle = (p.angle + dt * 0.00016 * p.biome.speed) % (Math.PI * 2);
+			if (b !== hoveredPlanet && b !== pressedPlanet && !this.migrationFrozenPlanets.includes(b)) {
+				p.angle = this.reducedMotion ? 0 : Math.sin(timestamp * 0.00055 * p.biome.speed + b) * 0.025;
 			}
-			this.orbitAngles[b] = p.angle;
 		}
 		this.positionNodes();
+		this.positionLevelControls();
 
 		if (this.isMigrating) {
 			const elapsed = timestamp - this.migrationStart;
@@ -731,7 +923,6 @@ const ProgressMap3D = {
 			if (pos) {
 				this.bitPos.x = pos.x;
 				this.bitPos.y = pos.y;
-				this.bitAngle = pos.angle;
 			}
 
 			if (timestamp - this.migrationLastStepTime > 160) {
@@ -739,25 +930,7 @@ const ProgressMap3D = {
 				if (typeof SoundFX !== 'undefined') SoundFX.playStep();
 			}
 
-			if (progress >= 1) {
-				this.isMigrating = false;
-				this.bitNodeIndex = this.migrationTo;
-				const targetNode = this.nodes[this.migrationTo];
-				this.bitPos.x = targetNode.x;
-				this.bitPos.y = targetNode.y;
-				this.bitAngle = Math.PI / 2;
-				this.migrationPath = null;
-				this.migrationFrozenPlanets = [];
-
-				this.spawnCelebration(targetNode.x, targetNode.y, targetNode.biome.color);
-				if (typeof SoundFX !== 'undefined') SoundFX.playUnlock();
-
-				if (this.migrationResolve) {
-					const res = this.migrationResolve;
-					this.migrationResolve = null;
-					res();
-				}
-			}
+			if (progress >= 1) this.finishMigration(true);
 		} else if (this.nodes[this.bitNodeIndex]) {
 			const bn = this.nodes[this.bitNodeIndex];
 			this.bitPos.x = bn.x;
@@ -1048,472 +1221,380 @@ const ProgressMap3D = {
 
 	draw(timestamp) {
 		const time = this.reducedMotion ? 0 : timestamp;
-		this.ctx.clearRect(0, 0, this.virtualWidth, this.virtualHeight);
-
 		this.drawSpaceBackground(time);
-		this.drawCosmicFlightPath(time);
+		this.drawCosmicFlightPath();
 		this.drawPlanetSystems(time);
-		this.drawForegroundPlanetNodes(time);
-		this.drawLabels(time);
-		if (this.isMigrating) this.drawBitAvatar(time);
-		this.drawParticles();
+
+		const bitNode = this.nodes[this.bitNodeIndex];
+		if (this.isMigrating || (bitNode && this.isPlanetVisible(this.planets[bitNode.planetIndex]))) {
+			this.drawBitAvatar(time);
+		}
+		if (!this.reducedMotion) this.drawParticles();
 	},
 
 	drawSpaceBackground(timestamp) {
-		const bgGrad = this.ctx.createLinearGradient(0, 0, 0, this.virtualHeight);
-		bgGrad.addColorStop(0, '#03060f');
-		bgGrad.addColorStop(0.5, '#091229');
-		bgGrad.addColorStop(1, '#03050f');
-		this.ctx.fillStyle = bgGrad;
-		this.ctx.fillRect(0, 0, this.virtualWidth, this.virtualHeight);
+		const ctx = this.ctx;
+		ctx.clearRect(0, 0, this.virtualWidth, this.virtualHeight);
 
-		if (this.planets) {
-			for (const p of this.planets) {
-				const nebGrad = this.ctx.createRadialGradient(p.x, p.y, p.radius * 0.5, p.x, p.y, p.radius * 3.0);
-				nebGrad.addColorStop(0, p.biome.bgGradient);
-				nebGrad.addColorStop(0.6, `${p.biome.color}08`);
-				nebGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-				this.ctx.fillStyle = nebGrad;
-				this.ctx.beginPath();
-				this.ctx.arc(p.x, p.y, p.radius * 3.0, 0, Math.PI * 2);
-				this.ctx.fill();
-			}
+		for (const planet of this.planets) {
+			if (!this.isPlanetVisible(planet)) continue;
+			const glowRadius = Math.max(planet.orbitRx * 1.7, planet.radius * 2.7);
+			const glow = ctx.createRadialGradient(planet.x, planet.y, 0, planet.x, planet.y, glowRadius);
+			glow.addColorStop(0, `${planet.biome.color}32`);
+			glow.addColorStop(0.6, `${planet.biome.color}0c`);
+			glow.addColorStop(1, 'transparent');
+			ctx.fillStyle = glow;
+			ctx.fillRect(planet.x - glowRadius, planet.y - glowRadius, glowRadius * 2, glowRadius * 2);
 		}
 
-		this.ctx.save();
-		for (const s of this.stars) {
-			const a = s.alpha * (0.6 + 0.4 * Math.sin((timestamp || 0) * 0.002 * s.speed + s.phase));
-			this.ctx.fillStyle = s.color;
-			this.ctx.globalAlpha = Math.max(0, Math.min(1, a));
-			this.ctx.beginPath();
-			this.ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-			this.ctx.fill();
+		ctx.save();
+		for (const star of this.stars) {
+			const shimmer = this.reducedMotion ? 0.85 : 0.82 + 0.18 * Math.sin(timestamp * 0.001 * star.speed + star.phase);
+			ctx.fillStyle = star.color;
+			ctx.globalAlpha = star.alpha * shimmer;
+			ctx.beginPath();
+			ctx.arc(star.x, star.y, star.r * 0.8, 0, Math.PI * 2);
+			ctx.fill();
 		}
-		this.ctx.restore();
+		ctx.restore();
+	},
+
+	drawCosmicFlightPath() {
+		const ctx = this.ctx;
+		for (let index = 0; index < this.planets.length - 1; index++) {
+			const fromPlanet = this.planets[index];
+			const toPlanet = this.planets[index + 1];
+			if (!this.isPlanetVisible(fromPlanet) && !this.isPlanetVisible(toPlanet)) continue;
+
+			const { p1, cp1, cp2, p2 } = this.getFlightRoute(fromPlanet, toPlanet);
+			const reached = this.hasTraveledRoute(fromPlanet.biome.levels.at(-1), toPlanet.biome.levels[0]);
+			ctx.beginPath();
+			ctx.moveTo(p1.x, p1.y);
+			ctx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, p2.x, p2.y);
+			this.strokeDottedRoute(reached, 3.9, 11);
+		}
+	},
+
+	hasTraveledRoute(fromIndex, toIndex) {
+		const fromLevel = this.nodes[fromIndex].level;
+		return Number(this.state?.stars?.[fromLevel.id]) > 0 && this.isLevelAvailable(toIndex);
+	},
+
+	strokeDottedRoute(reached, width, spacing) {
+		const ctx = this.ctx;
+		ctx.save();
+		ctx.lineCap = 'round';
+		ctx.setLineDash([0.7, spacing]);
+		ctx.lineWidth = width;
+		ctx.strokeStyle = reached ? '#6bf6ff' : '#776f9f';
+		if (reached) {
+			ctx.shadowColor = '#42e2fa';
+			ctx.shadowBlur = 8;
+		}
+		ctx.stroke();
+		ctx.restore();
 	},
 
 	drawPlanetSystems(timestamp) {
-		const t = timestamp || 0;
-		for (let b = 0; b < this.planets.length; b++) {
-			const p = this.planets[b];
-			const ctx = this.ctx;
-			const biome = p.biome;
-			const atm = (this.atmos && this.atmos[b]) || [52, 211, 153];
-			const visible = this.isPlanetVisible(p);
-
-			// Halo atmosférico
-			ctx.save();
-			const halo = ctx.createRadialGradient(p.x, p.y, p.radius * 0.95, p.x, p.y, p.radius * 1.35);
-			halo.addColorStop(0, `rgba(${atm[0]},${atm[1]},${atm[2]},0.38)`);
-			halo.addColorStop(0.45, `rgba(${atm[0]},${atm[1]},${atm[2]},0.1)`);
-			halo.addColorStop(1, 'rgba(0,0,0,0)');
+		const ctx = this.ctx;
+		for (const planet of this.planets) {
+			if (!this.isPlanetVisible(planet)) continue;
+			const { x, y, radius, biome } = planet;
+			const [red, green, blue] = this.atmos[planet.index];
+			const halo = ctx.createRadialGradient(x, y, radius * 0.96, x, y, radius * 1.27);
+			halo.addColorStop(0, `rgba(${red},${green},${blue},0.27)`);
+			halo.addColorStop(0.48, `rgba(${red},${green},${blue},0.08)`);
+			halo.addColorStop(1, 'transparent');
 			ctx.fillStyle = halo;
 			ctx.beginPath();
-			ctx.arc(p.x, p.y, p.radius * 1.35, 0, Math.PI * 2);
+			ctx.arc(x, y, radius * 1.27, 0, Math.PI * 2);
 			ctx.fill();
-			ctx.restore();
 
-			// Órbita (mitad trasera) y anillo trasero
-			this.drawOrbitRail(p, false);
-			if (biome.planetType === 'nave') this.drawRing(p, Math.PI, Math.PI * 2);
+			this.drawOrbitRail(planet, Math.PI, Math.PI * 2);
+			if (biome.planetType === 'nave') this.drawRing(planet, Math.PI, Math.PI * 2);
+			this.drawPlanetSurface(planet, timestamp);
+			if (biome.planetType === 'glaciar') this.drawAurora(planet, timestamp);
+			MapLife.drawWalker(ctx, planet, timestamp, this.reducedMotion);
+			if (biome.planetType === 'nave') this.drawRing(planet, 0, Math.PI);
+			this.drawOrbitRail(planet, 0, Math.PI);
+			this.drawLocalTraffic(planet, timestamp);
 
-			// Lunas del fondo
-			this.drawMoonsOfPlanet(b, t, false);
+			for (const index of biome.levels) this.drawMoon(index, timestamp);
+		}
+	},
 
-			// Esfera
-			if (p.tex && visible) {
-				if (!p.surface || t < p.lastRender || t - p.lastRender > 90) this.renderPlanetSurface(p, t);
-				ctx.drawImage(p.surface.canvas, p.x - p.radius, p.y - p.radius, p.radius * 2, p.radius * 2);
-			} else if (p.surface && p.tex) {
-				ctx.drawImage(p.surface.canvas, p.x - p.radius, p.y - p.radius, p.radius * 2, p.radius * 2);
-			} else {
-				const sph = ctx.createRadialGradient(p.x - p.radius * 0.35, p.y - p.radius * 0.35, p.radius * 0.1, p.x, p.y, p.radius);
-				sph.addColorStop(0, this.tint(biome.color, 0.2));
-				sph.addColorStop(1, this.tint(biome.color, -0.8));
-				ctx.fillStyle = sph;
-				ctx.beginPath();
-				ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-				ctx.fill();
+	drawPlanetSurface(planet, timestamp) {
+		const ctx = this.ctx;
+		const { x, y, radius, biome } = planet;
+		if (planet.tex) {
+			if (!planet.surface || timestamp < planet.lastRender || timestamp - planet.lastRender > 90) {
+				this.renderPlanetSurface(planet, timestamp);
 			}
-
-			if (visible) MapLife.drawWalker(ctx, p, t, this.reducedMotion);
-
-			// Anillo delantero y órbita delantera
-			if (biome.planetType === 'nave') this.drawRing(p, 0, Math.PI);
-			this.drawOrbitRail(p, true);
-
-		}
-	},
-
-	drawForegroundPlanetNodes(timestamp) {
-		const t = timestamp || 0;
-		for (let b = 0; b < this.planets.length; b++) {
-			this.drawMoonsOfPlanet(b, t, true);
-		}
-	},
-
-	drawOrbitRail(p, front) {
-		const ctx = this.ctx;
-		const a0 = front ? 0 : Math.PI;
-		const a1 = front ? Math.PI : Math.PI * 2;
-		ctx.save();
-		ctx.strokeStyle = `${p.biome.color}${front ? '70' : '38'}`;
-		ctx.lineWidth = front ? 1.7 : 1.2;
-		ctx.setLineDash([3, 7]);
-		ctx.lineCap = 'round';
-		ctx.beginPath();
-		ctx.ellipse(p.x, p.y, p.orbitRx, p.orbitRy, p.tilt, a0, a1);
-		ctx.stroke();
-		ctx.restore();
-	},
-
-	drawRing(p, a0, a1) {
-		const ctx = this.ctx;
-		const bands = [
-			{ k: 1.34, w: 4, c: 'rgba(203,213,225,0.55)' },
-			{ k: 1.44, w: 9, c: 'rgba(148,163,184,0.38)' },
-			{ k: 1.55, w: 3, c: 'rgba(226,232,240,0.6)' }
-		];
-		ctx.save();
-		for (const bd of bands) {
-			ctx.strokeStyle = bd.c;
-			ctx.lineWidth = bd.w;
+			ctx.drawImage(planet.surface.canvas, x - radius, y - radius, radius * 2, radius * 2);
+		} else {
+			const fallback = ctx.createRadialGradient(x - radius * 0.34, y - radius * 0.36, 0, x, y, radius);
+			const color = biome.planetType === 'glaciar' ? '#8fcef2' : biome.color;
+			fallback.addColorStop(0, this.tint(color, 0.42));
+			fallback.addColorStop(1, this.tint(color, -0.72));
+			ctx.fillStyle = fallback;
 			ctx.beginPath();
-			ctx.ellipse(p.x, p.y, p.radius * bd.k, p.radius * bd.k * 0.2, -0.3, a0, a1);
-			ctx.stroke();
-		}
-		ctx.restore();
-	},
-
-	drawMoonsOfPlanet(b, t, front) {
-		const order = [];
-		for (let i = 0; i < this.nodes.length; i++) {
-			const n = this.nodes[i];
-			if (n.planetIndex !== b) continue;
-			if ((n.depth >= 0) === front) order.push(i);
-		}
-		order.sort((a, c) => this.nodes[a].depth - this.nodes[c].depth);
-		for (const i of order) this.drawMoon(i, t);
-
-		if (!this.isMigrating) {
-			const bn = this.nodes[this.bitNodeIndex];
-			if (bn && bn.planetIndex === b && ((bn.depth >= 0) === front)) this.drawBitAvatar(t);
-		}
-	},
-
-	drawMoon(i, timestamp) {
-		const ctx = this.ctx;
-		const n = this.nodes[i];
-		const isUnlocked = this.isLevelAvailable(i);
-		const isCurrent = this.state ? i === this.state.unlockedLevel : i === 0;
-		const isHovered = i === this.hoveredNodeIndex;
-		const starsCount = (this.state && this.state.stars[n.level.id]) || 0;
-		const r = this.nodeRadius * n.scale + (isHovered ? 3 : 0);
-		const base = isUnlocked ? n.biome.moonColor : '#4b5563';
-
-		ctx.save();
-		if (n.depth < 0) ctx.globalAlpha = 0.9;
-
-		if (isCurrent && !this.isMigrating) {
-			const pulse = (Math.sin((timestamp || 0) / 280) + 1) / 2;
-			const pulseR = r + 7 + pulse * 9;
-			ctx.beginPath();
-			ctx.arc(n.x, n.y, pulseR, 0, Math.PI * 2);
-			ctx.fillStyle = `${n.biome.color}25`;
+			ctx.arc(x, y, radius, 0, Math.PI * 2);
 			ctx.fill();
-			ctx.strokeStyle = `${n.biome.color}99`;
-			ctx.lineWidth = 2;
-			ctx.stroke();
 		}
 
-		// Cuerpo de la luna
-		const body = ctx.createRadialGradient(n.x - r * 0.4, n.y - r * 0.45, r * 0.1, n.x, n.y, r * 1.05);
-		body.addColorStop(0, this.tint(base, 0.5));
-		body.addColorStop(0.5, this.tint(base, 0));
-		body.addColorStop(1, this.tint(base, -0.7));
 		ctx.beginPath();
-		ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
-		ctx.fillStyle = body;
+		ctx.arc(x, y, radius, 0, Math.PI * 2);
+		ctx.strokeStyle = `${biome.color}38`;
+		ctx.lineWidth = 1.5;
+		ctx.stroke();
+	},
+
+	drawAurora(planet, timestamp) {
+		const ctx = this.ctx;
+		const phase = timestamp / 2400;
+		const sway = Math.sin(phase) * 0.055;
+		const ripple = Math.sin(phase * 1.3 + 0.7) * 0.06;
+		ctx.save();
+		ctx.translate(planet.x, planet.y);
+		ctx.scale(planet.radius, planet.radius);
+		const color = ctx.createLinearGradient(-1.18, 0, 1.14, 0);
+		color.addColorStop(0, 'rgba(49, 255, 179, 0)');
+		color.addColorStop(0.26, 'rgba(59, 255, 173, 0.70)');
+		color.addColorStop(0.53, 'rgba(98, 242, 221, 0.78)');
+		color.addColorStop(0.76, 'rgba(173, 130, 255, 0.82)');
+		color.addColorStop(1, 'rgba(153, 104, 247, 0)');
+		ctx.fillStyle = color;
+
+		for (const [height, opacity] of [[0.32, 0.2], [0.22, 0.32], [0.12, 0.54]]) {
+			ctx.globalAlpha = opacity;
+			ctx.beginPath();
+			ctx.moveTo(-1.18, -0.43);
+			ctx.bezierCurveTo(-0.85, -0.87, -0.42, -0.55 + sway, -0.08, -0.76 + sway);
+			ctx.bezierCurveTo(0.30, -1.04 + ripple, 0.65, -1.48 + ripple, 1.14, -0.61);
+			ctx.bezierCurveTo(0.63, -1.39 + ripple + height, 0.35, -0.93 + ripple + height, -0.06, -0.70 + sway + height);
+			ctx.bezierCurveTo(-0.43, -0.52 + sway + height, -0.84, -0.78 + height, -1.18, -0.43);
+			ctx.fill();
+		}
+		ctx.restore();
+	},
+
+	drawOrbitRail(planet, from, to) {
+		const ctx = this.ctx;
+		const { x, y, orbitRx, orbitRy, tilt, biome } = planet;
+		ctx.beginPath();
+		ctx.ellipse(x, y, orbitRx, orbitRy, tilt, from, to);
+		this.strokeDottedRoute(false, 2.1, 7.8);
+
+		if (from !== 0) return;
+		for (let i = 0; i < biome.levels.length - 1; i++) {
+			const index = biome.levels[i];
+			const nextIndex = biome.levels[i + 1];
+			if (!this.hasTraveledRoute(index, nextIndex)) continue;
+
+			const angle = this.nodes[index].orbitAngle;
+			const angleGap = this.nodes[nextIndex].orbitAngle - angle;
+			const span = Math.atan2(Math.sin(angleGap), Math.cos(angleGap));
+			ctx.beginPath();
+			ctx.ellipse(x, y, orbitRx, orbitRy, tilt, angle, angle + span, span < 0);
+			this.strokeDottedRoute(true, 4, 9.6);
+		}
+	},
+
+	drawRing(planet, from, to) {
+		const ctx = this.ctx;
+		ctx.save();
+		for (const [radius, width, color] of [[1.34, 3, '#cbd5e177'], [1.44, 7, '#94a3b84a'], [1.54, 2, '#e2e8f085']]) {
+			ctx.strokeStyle = color;
+			ctx.lineWidth = width;
+			ctx.beginPath();
+			ctx.ellipse(planet.x, planet.y, planet.radius * radius, planet.radius * radius * 0.2, -0.25, from, to);
+			ctx.stroke();
+		}
+		ctx.restore();
+	},
+
+	drawLocalTraffic(planet, timestamp) {
+		const ctx = this.ctx;
+		const lane = (planet.index % 2 === 0 ? -1 : 1) * (65 + planet.index * 7);
+		ctx.save();
+		ctx.translate(planet.x - planet.orbitRx * 0.72, planet.y - planet.orbitRy * 0.7);
+		ctx.scale(0.72, 0.72);
+		MapLife.drawTraffic(ctx, {
+			p1: { x: -67, y: -lane + 13 },
+			cp1: { x: -22, y: -lane - 8 },
+			cp2: { x: 23, y: -lane - 14 },
+			p2: { x: 67, y: -lane + 2 }
+		}, planet.index, timestamp);
+		ctx.restore();
+	},
+
+	drawMoon(index, timestamp) {
+		const ctx = this.ctx;
+		const node = this.nodes[index];
+		const { x, y, scale, level, biome } = node;
+		const stars = Number(this.state?.stars?.[level.id]) || 0;
+		const available = this.isLevelAvailable(index);
+		const current = available && !stars && index === this.bitNodeIndex;
+		const highlighted = index === this.hoveredNodeIndex || index === this.focusedNodeIndex;
+		const radius = this.nodeRadius * scale + (highlighted ? 2 : 0);
+		const edge = stars > 0 ? '#37e2a0' : current ? '#ffc953' : available ? '#9ca6ff' : '#72779e';
+		const bright = current ? '#fff6cb' : available ? '#ecf5ff' : '#494e73';
+		const base = current ? '#f7d783' : available ? '#accbee' : '#2d3252';
+
+		ctx.save();
+		if (current && !this.isMigrating) {
+			const pulse = this.reducedMotion ? 0.45 : (Math.sin(timestamp / 510) + 1) / 2;
+			ctx.beginPath();
+			ctx.arc(x, y, radius + 6 + pulse * 6, 0, Math.PI * 2);
+			ctx.fillStyle = `rgba(255, 195, 59, ${0.15 + pulse * 0.07})`;
+			ctx.fill();
+		}
+
+		const fill = ctx.createRadialGradient(x - radius * 0.34, y - radius * 0.36, 0, x, y, radius * 1.32);
+		fill.addColorStop(0, bright);
+		fill.addColorStop(1, base);
+		ctx.beginPath();
+		ctx.arc(x, y, radius, 0, Math.PI * 2);
+		ctx.fillStyle = fill;
 		ctx.fill();
-
-		ctx.save();
-		ctx.beginPath();
-		ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
-		ctx.clip();
-		// Cráteres (posiciones fijas por nivel)
-		ctx.fillStyle = 'rgba(0,0,20,0.18)';
-		for (let c = 0; c < 4; c++) {
-			const ang = (i * 2.3 + c * 1.9);
-			const dist = r * (0.2 + 0.5 * ((Math.sin(i * 7.1 + c * 3.3) + 1) / 2));
-			ctx.beginPath();
-			ctx.arc(n.x + Math.cos(ang) * dist, n.y + Math.sin(ang) * dist, r * (0.1 + 0.07 * ((c * 5 + i) % 3)), 0, Math.PI * 2);
-			ctx.fill();
-		}
-		// Sombra del lado opuesto a la luz
-		const shade = ctx.createRadialGradient(n.x - r * 0.55, n.y - r * 0.6, r * 0.5, n.x - r * 0.55, n.y - r * 0.6, r * 1.9);
-		shade.addColorStop(0, 'rgba(0,0,20,0)');
-		shade.addColorStop(1, 'rgba(0,0,20,0.62)');
-		ctx.fillStyle = shade;
-		ctx.fillRect(n.x - r, n.y - r, r * 2, r * 2);
-		ctx.restore();
-
-		// Borde / atmósfera tenue
-		ctx.beginPath();
-		ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
-		ctx.strokeStyle = isUnlocked ? n.biome.color : 'rgba(148,163,184,0.4)';
-		ctx.lineWidth = isCurrent ? 3.5 : 2.4;
+		ctx.strokeStyle = edge;
+		ctx.lineWidth = current || stars > 0 ? 4.5 : 3;
 		ctx.stroke();
 
-		if (isUnlocked) {
-			ctx.fillStyle = '#ffffff';
-			ctx.shadowColor = 'rgba(0,0,0,0.85)';
-			ctx.shadowBlur = 4;
-			ctx.font = `800 ${Math.round(12 + n.scale * 1.5)}px Inter, sans-serif`;
-			ctx.textAlign = 'center';
-			ctx.textBaseline = 'middle';
-			ctx.fillText(n.level.id, n.x, n.y + 1);
-			ctx.shadowBlur = 0;
-			this.drawNodeStars3D(n.x, n.y + r + 11, starsCount);
+		ctx.textAlign = 'center';
+		ctx.textBaseline = 'middle';
+		if (available) {
+			ctx.font = `800 ${Math.round(Math.max(radius * 0.87, 10 / this.viewScale))}px "Baloo 2", sans-serif`;
+			ctx.fillStyle = current ? '#382500' : '#182753';
+			ctx.fillText(level.id, x, y + 1);
+			if (stars > 0) this.drawNodeStars(x, y + radius + 14, stars, radius);
 		} else {
-			this.drawPadlock3D(n.x, n.y, 14, '#cbd5e1');
+			this.drawPadlock(x, y, radius * 0.87);
+			const firstLocked = biome.levels.find(levelIndex => !this.isLevelAvailable(levelIndex));
+			const required = index === firstLocked ? this.getLockRequirement(index) : null;
+			const labelY = y + radius + Math.max(12, 8 / this.viewScale);
+			ctx.shadowColor = '#090c21';
+			ctx.shadowBlur = 3;
+			ctx.fillStyle = '#e0e3f9';
+			ctx.font = `800 ${Math.max(17, 11 / this.viewScale)}px "Baloo 2", sans-serif`;
+			const compact = this.planets[node.planetIndex].orbitRx < 200 || this.viewScale < 0.5;
+			ctx.fillText(required && !compact ? `${level.id} · Completa ${required}` : level.id, x, labelY);
+			if (required && compact) {
+				ctx.font = `700 ${Math.max(15, 10 / this.viewScale)}px "Baloo 2", sans-serif`;
+				ctx.fillText(`Completa ${required}`, x, labelY + Math.max(15, 11 / this.viewScale));
+			}
 		}
-
 		ctx.restore();
 	},
 
-	drawLabels(timestamp) {
-		const t = timestamp || 0;
-		for (const p of this.planets) {
-			this.drawSignboard(p.biome, p.x, p.y - p.radius - 64, t);
-			this.drawPlanetBadge(p.biome, p.x, p.y + p.radius + 80);
-		}
-	},
-
-	drawSignboard(biome, px, py, time) {
-		this.ctx.save();
-
-		this.ctx.strokeStyle = 'rgba(203, 213, 225, 0.45)';
-		this.ctx.lineWidth = 2;
-		this.ctx.beginPath();
-		this.ctx.moveTo(px - 45, py - 40);
-		this.ctx.lineTo(px - 45, py);
-		this.ctx.moveTo(px + 45, py - 40);
-		this.ctx.lineTo(px + 45, py);
-		this.ctx.stroke();
-
-		const sway = Math.sin(time * 0.0015 + biome.id) * 0.025;
-		this.ctx.translate(px, py);
-		this.ctx.rotate(sway);
-
-		const boardW = 190;
-		const boardH = 46;
-
-		this.ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-		this.ctx.strokeStyle = biome.color;
-		this.ctx.lineWidth = 2;
-		if (this.ctx.roundRect) {
-			this.ctx.beginPath();
-			this.ctx.roundRect(-boardW / 2, -boardH / 2, boardW, boardH, 10);
-			this.ctx.fill();
-			this.ctx.stroke();
-		} else {
-			this.ctx.fillRect(-boardW / 2, -boardH / 2, boardW, boardH);
-			this.ctx.strokeRect(-boardW / 2, -boardH / 2, boardW, boardH);
-		}
-
-		this.ctx.fillStyle = biome.color;
-		this.ctx.font = '700 9.5px Inter, sans-serif';
-		this.ctx.textAlign = 'center';
-		this.ctx.textBaseline = 'top';
-		this.ctx.fillText(`MÓDULO ${biome.id} • ${biome.name.toUpperCase()}`, 0, -boardH / 2 + 7);
-
-		this.ctx.fillStyle = '#ffffff';
-		this.ctx.font = '800 13px Inter, sans-serif';
-		this.ctx.fillText(biome.title.toUpperCase(), 0, -boardH / 2 + 22);
-
-		this.ctx.restore();
-	},
-
-	drawPlanetBadge(biome, px, py) {
-		this.ctx.save();
-		this.ctx.translate(px, py);
-
-		let starsCount = 0;
-		if (this.state && this.state.stars) {
-			for (const lvlIdx of biome.levels) {
-				const lvl = LEVELS[lvlIdx];
-				if (lvl && this.state.stars[lvl.id]) {
-					starsCount += this.state.stars[lvl.id];
-				}
-			}
-		}
-
-		const badgeW = 160;
-		const badgeH = 32;
-
-		this.ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
-		this.ctx.strokeStyle = biome.color;
-		this.ctx.lineWidth = 1.5;
-		if (this.ctx.roundRect) {
-			this.ctx.beginPath();
-			this.ctx.roundRect(-badgeW / 2, -badgeH / 2, badgeW, badgeH, 16);
-			this.ctx.fill();
-			this.ctx.stroke();
-		} else {
-			this.ctx.fillRect(-badgeW / 2, -badgeH / 2, badgeW, badgeH);
-			this.ctx.strokeRect(-badgeW / 2, -badgeH / 2, badgeW, badgeH);
-		}
-
-		this.ctx.fillStyle = '#f59e0b';
-		this.ctx.font = '800 12px Inter, sans-serif';
-		this.ctx.textAlign = 'center';
-		this.ctx.textBaseline = 'middle';
-		this.ctx.fillText(`★ ${starsCount} / 12 ESTRELLAS`, 0, 0);
-
-		this.ctx.restore();
-	},
-
-	drawCosmicFlightPath(timestamp) {
+	drawNodeStars(x, y, count, radius) {
 		const ctx = this.ctx;
-		for (let b = 0; b < this.planets.length - 1; b++) {
-			const fromPlanet = this.planets[b];
-			const toPlanet = this.planets[b + 1];
-			const route = MapMotion.connectorBetween(fromPlanet, toPlanet);
-			const { p1, p2 } = route;
-			const unlocked = this.isLevelAvailable(toPlanet.biome.levels[0]);
-			const gradient = ctx.createLinearGradient(p1.x, p1.y, p2.x, p2.y);
-			gradient.addColorStop(0, fromPlanet.biome.color);
-			gradient.addColorStop(1, toPlanet.biome.color);
-
-			ctx.save();
+		const spacing = Math.max(12, radius * 0.44, 6 / this.viewScale);
+		const starRadius = spacing * 0.48;
+		for (let star = 0; star < 3; star++) {
+			const center = x + (star - 1) * spacing;
 			ctx.beginPath();
-			ctx.moveTo(p1.x, p1.y);
-			ctx.lineTo(p2.x, p2.y);
-			ctx.strokeStyle = gradient;
-			ctx.globalAlpha = 0.12;
-			ctx.lineWidth = 10;
-			ctx.stroke();
-			ctx.globalAlpha = unlocked ? 0.9 : 0.4;
-			ctx.lineWidth = unlocked ? 3.5 : 2;
-			ctx.stroke();
-
-			if (unlocked) {
-				ctx.strokeStyle = '#ffffff';
-				ctx.globalAlpha = 0.75;
-				ctx.lineWidth = 1.3;
-				ctx.setLineDash([5, 14]);
-				ctx.lineDashOffset = -timestamp / 33;
+			for (let point = 0; point < 10; point++) {
+				const angle = point * Math.PI / 5 - Math.PI / 2;
+				const length = point % 2 === 0 ? starRadius : starRadius * 0.43;
+				ctx.lineTo(center + Math.cos(angle) * length, y + Math.sin(angle) * length);
+			}
+			ctx.closePath();
+			ctx.fillStyle = star < count ? '#ffcf5a' : '#384269';
+			ctx.fill();
+			if (star >= count) {
+				ctx.strokeStyle = '#9297b7';
+				ctx.lineWidth = 1;
 				ctx.stroke();
 			}
-			ctx.restore();
-			MapLife.drawTraffic(ctx, route, b, timestamp);
 		}
 	},
 
-	drawNodeStars3D(cx, cy, count) {
-		const spacing = 12;
-		const startX = cx - spacing;
-
-		for (let s = 0; s < 3; s++) {
-			const sx = startX + s * spacing;
-			const isWon = s < count;
-			this.ctx.save();
-			this.ctx.fillStyle = isWon ? '#f59e0b' : 'rgba(148, 163, 184, 0.45)';
-			this.ctx.font = '700 11px Inter, sans-serif';
-			this.ctx.textAlign = 'center';
-			this.ctx.textBaseline = 'middle';
-			this.ctx.fillText(isWon ? '★' : '☆', sx, cy);
-			this.ctx.restore();
-		}
-	},
-
-	drawPadlock3D(cx, cy, size, color) {
-		this.ctx.save();
-		this.ctx.fillStyle = color;
-		this.ctx.strokeStyle = color;
-
-		const bodyW = size * 0.85;
-		const bodyH = size * 0.65;
-		const bodyX = cx - bodyW / 2;
-		const bodyY = cy - bodyH / 4;
-
-		if (this.ctx.roundRect) {
-			this.ctx.beginPath();
-			this.ctx.roundRect(bodyX, bodyY, bodyW, bodyH, 3);
-			this.ctx.fill();
-		} else {
-			this.ctx.fillRect(bodyX, bodyY, bodyW, bodyH);
-		}
-
-		this.ctx.lineWidth = 2;
-		this.ctx.beginPath();
-		this.ctx.arc(cx, bodyY, size * 0.32, Math.PI, 0, false);
-		this.ctx.stroke();
-
-		this.ctx.fillStyle = '#0f172a';
-		this.ctx.beginPath();
-		this.ctx.arc(cx, bodyY + bodyH * 0.45, 2, 0, Math.PI * 2);
-		this.ctx.fill();
-
-		this.ctx.restore();
+	drawPadlock(x, y, size) {
+		const ctx = this.ctx;
+		const top = y - size * 0.04;
+		ctx.fillStyle = '#e1e4ff';
+		ctx.strokeStyle = ctx.fillStyle;
+		ctx.lineWidth = size * 0.12;
+		ctx.beginPath();
+		ctx.arc(x, top - size * 0.1, size * 0.22, Math.PI, 0);
+		ctx.lineTo(x + size * 0.22, top + size * 0.12);
+		ctx.moveTo(x - size * 0.22, top - size * 0.1);
+		ctx.lineTo(x - size * 0.22, top + size * 0.12);
+		ctx.stroke();
+		ctx.beginPath();
+		ctx.roundRect(x - size * 0.34, top, size * 0.68, size * 0.51, size * 0.10);
+		ctx.fill();
 	},
 
 	drawBitAvatar(timestamp) {
-		const walkFrame = this.isMigrating ? Math.floor(((timestamp || 0) / 120) % 4) : 0;
-		BitRenderer.draw(this.ctx, this.bitPos.x, this.bitPos.y - 10, this.bitAngle, {
-			size: 28,
-			walkFrame: walkFrame,
-			isWalking: this.isMigrating,
-			jumpHeight: 0,
-			isTurning: false,
-			time: timestamp || Number.EPSILON
-		});
+		const ctx = this.ctx;
+		const { x, y } = this.bitPos;
+		const radius = this.isMigrating ? 0 : this.nodeRadius * this.nodes[this.bitNodeIndex].scale;
+		const markerY = y - radius - 9;
+		const size = Math.min(1, Math.max(0.36, (markerY - 5) / 69));
+		const bounce = this.reducedMotion ? 0 : 2.5 + Math.sin(timestamp / 380 - 0.6) * 2.5;
 
-		if (!this.isMigrating) {
-			const bounce = Math.sin((timestamp || 0) / 250) * 2;
-			const tagY = this.bitPos.y - 48 + bounce;
+		ctx.save();
+		ctx.translate(x, markerY - size * 26 - bounce);
+		ctx.scale(size, size);
+		ctx.lineWidth = 3;
+		ctx.strokeStyle = '#9dd3ff';
+		ctx.beginPath();
+		ctx.moveTo(0, -18);
+		ctx.lineTo(0, -34);
+		ctx.stroke();
+		ctx.fillStyle = '#ffd05b';
+		ctx.beginPath();
+		ctx.arc(0, -35, 4.7, 0, Math.PI * 2);
+		ctx.fill();
 
-			this.ctx.save();
-			this.ctx.fillStyle = '#38bdf8';
-			this.ctx.font = '800 10px Inter, sans-serif';
-			this.ctx.textAlign = 'center';
-			this.ctx.textBaseline = 'middle';
+		const shell = ctx.createLinearGradient(0, -23, 0, 16);
+		shell.addColorStop(0, '#5185ff');
+		shell.addColorStop(1, '#2258e4');
+		ctx.fillStyle = shell;
+		ctx.lineWidth = 2.8;
+		ctx.strokeStyle = '#b1ddff';
+		ctx.beginPath();
+		ctx.roundRect(-25, -22, 50, 41, 13);
+		ctx.fill();
+		ctx.stroke();
 
-			const tagText = "BIT";
-			const textW = this.ctx.measureText(tagText).width;
-			const padX = 8;
-			const padY = 4;
+		ctx.fillStyle = '#10153e';
+		ctx.beginPath();
+		ctx.roundRect(-18, -13, 36, 21, 9);
+		ctx.fill();
 
-			if (this.ctx.roundRect) {
-				this.ctx.beginPath();
-				this.ctx.roundRect(this.bitPos.x - textW / 2 - padX, tagY - 8 - padY, textW + padX * 2, 16 + padY, 8);
-				this.ctx.fill();
-			} else {
-				this.ctx.fillRect(this.bitPos.x - textW / 2 - padX, tagY - 8 - padY, textW + padX * 2, 16 + padY);
-			}
-
-			this.ctx.beginPath();
-			this.ctx.moveTo(this.bitPos.x - 4, tagY + 4);
-			this.ctx.lineTo(this.bitPos.x + 4, tagY + 4);
-			this.ctx.lineTo(this.bitPos.x, tagY + 8);
-			this.ctx.closePath();
-			this.ctx.fill();
-
-			this.ctx.fillStyle = '#0f172a';
-			this.ctx.fillText(tagText, this.bitPos.x, tagY - 1);
-			this.ctx.restore();
+		ctx.fillStyle = '#62f5ff';
+		ctx.shadowColor = '#39cffe';
+		ctx.shadowBlur = 7;
+		for (const side of [-1, 1]) {
+			ctx.beginPath();
+			ctx.arc(side * 7.3, -2.5, 3.5, 0, Math.PI * 2);
+			ctx.fill();
 		}
+		ctx.shadowBlur = 0;
+
+		ctx.fillStyle = '#ffbc49';
+		ctx.beginPath();
+		ctx.moveTo(-8, 21);
+		ctx.lineTo(8, 21);
+		ctx.lineTo(0, 30);
+		ctx.closePath();
+		ctx.fill();
+		ctx.restore();
 	},
 
 	drawParticles() {
-		for (const p of this.particles) {
-			this.ctx.save();
-			this.ctx.globalAlpha = Math.max(p.alpha, 0);
-			this.ctx.fillStyle = p.color;
-			this.ctx.beginPath();
-			this.ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-			this.ctx.fill();
-			this.ctx.restore();
+		const ctx = this.ctx;
+		ctx.save();
+		for (const particle of this.particles) {
+			ctx.globalAlpha = Math.max(0, particle.alpha);
+			ctx.fillStyle = particle.color;
+			ctx.beginPath();
+			ctx.arc(particle.x, particle.y, particle.radius, 0, Math.PI * 2);
+			ctx.fill();
 		}
+		ctx.restore();
 	}
 };

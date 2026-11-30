@@ -24,15 +24,29 @@ const Social = {
 	init(callbacks) {
 		this.callbacks = callbacks;
 		this.dialog = this.element('room-dialog');
+		this.leaderboard = this.element('map-leaderboard');
+		this.leaderboardButton = this.element('btn-jump-leaderboard');
 		this.scopeButtons = document.querySelectorAll('[data-score-scope]');
 
 		document.addEventListener('visibilitychange', () => this.updatePolling());
 		for (const button of this.scopeButtons) {
 			button.addEventListener('click', () => this.selectScope(button.dataset.scoreScope));
 		}
-		this.element('btn-jump-leaderboard').addEventListener('click', () => {
-			this.element('map-leaderboard').scrollIntoView({ block: 'start' });
-			this.element('map-leaderboard-title').focus({ preventScroll: true });
+		this.leaderboardButton.addEventListener('click', () => {
+			this.leaderboard.showModal();
+			this.leaderboardButton.setAttribute('aria-expanded', 'true');
+			this.updatePolling();
+		});
+		this.leaderboard.addEventListener('close', () => {
+			this.leaderboardButton.setAttribute('aria-expanded', String(this.leaderboard.open));
+			this.updatePolling();
+		});
+		this.leaderboard.addEventListener('click', event => {
+			if (event.target !== this.leaderboard) return;
+			const bounds = this.leaderboard.getBoundingClientRect();
+			if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) {
+				this.leaderboard.close();
+			}
 		});
 		for (const id of ['btn-open-room', 'btn-score-login']) {
 			this.element(id).addEventListener('click', () => this.openDialog());
@@ -95,11 +109,15 @@ const Social = {
 
 	setVisible(visible) {
 		this.visible = visible;
+		if (!visible && this.leaderboard.open) {
+			if (this.dialog.open) this.dialog.close();
+			this.leaderboard.close();
+		}
 		this.updatePolling();
 	},
 
 	updatePolling() {
-		const canPoll = this.visible && !document.hidden && this.connected;
+		const canPoll = this.visible && this.leaderboard.open && !document.hidden && this.connected;
 		if (!canPoll) {
 			clearInterval(this.pollTimer);
 			this.pollTimer = null;

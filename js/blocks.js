@@ -213,7 +213,8 @@ const BlocksManager = {
 						["Zonk", "zonk"],
 						["Infotrón", "infotron"],
 						["Vacío", "vacio"],
-						["Muro", "muro"]
+						["Muro", "muro"],
+						["Enemigo", "enemigo"]
 					]), "TYPE");
 				this.appendStatementInput("DO").appendField("hacer");
 				this.appendStatementInput("ELSE").appendField("si no");
